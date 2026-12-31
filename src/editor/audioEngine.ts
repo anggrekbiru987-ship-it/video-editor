@@ -136,7 +136,7 @@ export class StudioAudioEngine {
       if (buf) loadedBuffers.set(src, buf);
     }
 
-    const now = ctx.currentTime;
+    const now = ctx.currentTime + 0.005;
 
     for (const clip of eligible) {
       const track = trackMap.get(clip.trackId)!;
@@ -145,21 +145,25 @@ export class StudioAudioEngine {
       const remaining = clip.duration - offsetIntoClip;
       if (remaining <= 0.02) continue;
 
-      const gainVal = Math.max(0, Math.min(2, clip.volume * track.volume));
+      const gainVal = Math.max(0.001, Math.min(2, clip.volume * track.volume));
 
       // Subtle warm ambient cinema chord bed for default demo clip
       if (clip.ambientTone) {
         const gain = ctx.createGain();
         const peak = Math.max(0.001, gainVal * 0.09);
-        const startAt = now + delay;
-        const endAt = startAt + remaining;
-        const fadeInEnd = Math.min(endAt, startAt + Math.min(0.25, remaining * 0.25));
+        const startAt = Math.max(ctx.currentTime + 0.005, now + delay);
+        const endAt = startAt + Math.max(0.05, remaining);
+        const fadeInEnd = Math.min(endAt - 0.01, startAt + Math.min(0.25, remaining * 0.25));
         const fadeOutStart = Math.max(fadeInEnd, endAt - Math.min(0.4, remaining * 0.25));
 
-        gain.gain.setValueAtTime(0.0001, startAt);
-        gain.gain.exponentialRampToValueAtTime(peak, fadeInEnd);
-        gain.gain.setValueAtTime(peak, fadeOutStart);
-        gain.gain.exponentialRampToValueAtTime(0.0001, endAt);
+        try {
+          gain.gain.setValueAtTime(0.0001, startAt);
+          gain.gain.linearRampToValueAtTime(peak, fadeInEnd);
+          gain.gain.setValueAtTime(peak, fadeOutStart);
+          gain.gain.linearRampToValueAtTime(0.0001, endAt);
+        } catch {
+          gain.gain.value = peak;
+        }
 
         const filter = ctx.createBiquadFilter();
         filter.type = 'lowpass';
@@ -205,8 +209,9 @@ export class StudioAudioEngine {
       const buffer = loadedBuffers.get(asset.src);
       if (!buffer || buffer.duration <= 0.02) continue;
 
-      const speed = Math.max(0.25, Math.min(4, clip.speed || 1));
-      const rawOffset = Math.max(0, clip.sourceOffset || 0) + offsetIntoClip * speed;
+      const speed = Math.max(0.25, Math.min(4, Number.isFinite(clip.speed) && clip.speed > 0 ? clip.speed : 1));
+      const baseOffset = Number.isFinite(clip.sourceOffset) && clip.sourceOffset >= 0 ? clip.sourceOffset : 0;
+      const rawOffset = baseOffset + offsetIntoClip * speed;
       // If the split segment points past the actual audio file length, skip cleanly instead of erroring
       if (rawOffset >= buffer.duration - 0.01) continue;
 
@@ -215,22 +220,26 @@ export class StudioAudioEngine {
       if (!Number.isFinite(playSourceDur) || playSourceDur <= 0.02) continue;
 
       const playTimelineDur = playSourceDur / speed;
-      const startAt = now + delay;
+      const startAt = Math.max(ctx.currentTime + 0.005, now + delay);
       const endAt = startAt + playTimelineDur;
 
       const srcNode = ctx.createBufferSource();
       srcNode.buffer = buffer;
       srcNode.playbackRate.value = speed;
 
-      // Tiny 6ms anti-click envelope so split cuts sound completely seamless
+      // Tiny anti-click envelope so split cuts sound seamless
       const gain = ctx.createGain();
-      const fade = Math.min(0.006, playTimelineDur * 0.25);
-      gain.gain.setValueAtTime(0.0001, startAt);
-      gain.gain.linearRampToValueAtTime(gainVal, startAt + fade);
-      if (endAt - fade > startAt + fade) {
-        gain.gain.setValueAtTime(gainVal, endAt - fade);
+      try {
+        const fade = Math.min(0.006, playTimelineDur * 0.25);
+        gain.gain.setValueAtTime(0.0001, startAt);
+        gain.gain.linearRampToValueAtTime(gainVal, startAt + fade);
+        if (endAt - fade > startAt + fade) {
+          gain.gain.setValueAtTime(gainVal, endAt - fade);
+        }
+        gain.gain.linearRampToValueAtTime(0.0001, endAt);
+      } catch {
+        gain.gain.value = gainVal;
       }
-      gain.gain.linearRampToValueAtTime(0.0001, endAt);
 
       srcNode.connect(gain);
       gain.connect(outNode);

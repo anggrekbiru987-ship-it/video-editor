@@ -60,12 +60,13 @@ export function rgbToHex(r: number, g: number, b: number): string {
 }
 
 export async function extractAudioWaveform(src: string, samples = 80): Promise<number[]> {
+  let ctx: AudioContext | null = null;
   try {
     const resp = await fetch(src);
     const buf = await resp.arrayBuffer();
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    const ctx = new AudioCtx();
-    const decoded = await ctx.decodeAudioData(buf);
+    ctx = new AudioCtx();
+    const decoded = await ctx.decodeAudioData(buf.slice(0));
     const data = decoded.getChannelData(0);
     const blockSize = Math.max(1, Math.floor(data.length / samples));
     const wave: number[] = [];
@@ -77,10 +78,13 @@ export async function extractAudioWaveform(src: string, samples = 80): Promise<n
       }
       wave.push(Math.min(1, Math.max(0.08, (sum / blockSize) * 3.2)));
     }
-    await ctx.close();
     return wave;
   } catch {
     return Array.from({ length: samples }, (_, i) => 0.25 + 0.4 * Math.abs(Math.sin(i * 0.6)));
+  } finally {
+    if (ctx) {
+      await ctx.close().catch(() => undefined);
+    }
   }
 }
 

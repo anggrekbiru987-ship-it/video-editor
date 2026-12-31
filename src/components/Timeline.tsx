@@ -517,10 +517,10 @@ export const Timeline: React.FC<TimelineProps> = ({
               ))}
             </div>
 
-            {/* Track Lanes — clicking/dragging anywhere outside a clip moves the yellow playhead */}
+            {/* Track Lanes — clicking/dragging anywhere outside a clip moves the yellow playhead without deselecting the clip you plan to cut */}
             <div
               className={`relative flex-1 ${isScrubbing ? 'cursor-ew-resize' : 'cursor-pointer'}`}
-              onPointerDown={(e) => startPlayheadScrub(e, true)}
+              onPointerDown={(e) => startPlayheadScrub(e, false)}
             >
               {project.tracks.map((track) => {
                 const trackClips = project.clips.filter((c) => c.trackId === track.id);

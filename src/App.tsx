@@ -54,11 +54,23 @@ export default function App() {
   const audioEngineRef = useRef<StudioAudioEngine | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const rafRef = useRef<number | null>(null);
-  const lastFramePerfRef = useRef<number>(0);
+  const playStartPerfRef = useRef<number>(0);
+  const playStartTimeRef = useRef<number>(0);
   const timeRef = useRef<number>(0);
+  const projectRef = useRef<ProjectState>(project);
+  const totalDurationRef = useRef<number>(0);
+  const isLoopingRef = useRef<boolean>(isLooping);
+  const isPlayingRef = useRef<boolean>(isPlaying);
+  const seekAudioTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
   const totalDuration = useMemo(() => getProjectDuration(project.clips), [project.clips]);
+
+  // Keep latest values in refs without tearing down the playback clock
+  projectRef.current = project;
+  totalDurationRef.current = totalDuration;
+  isLoopingRef.current = isLooping;
+  isPlayingRef.current = isPlaying;
 
   const selectedClip = useMemo(
     () => project.clips.find((c) => c.id === selectedClipId) ?? null,
@@ -75,9 +87,9 @@ export default function App() {
   useEffect(() => {
     let alive = true;
     preloadAllVisualAssets(project.assets, mediaCacheRef.current).then(() => {
-      if (alive) {
-        // Trigger a subtle re-render once images are ready
-        setCurrentTime((t) => (t === 0 ? 0.0001 : t));
+      if (alive && !isPlayingRef.current && timeRef.current === 0) {
+        timeRef.current = 0.0001;
+        setCurrentTime(0.0001);
       }
     });
     return () => {
@@ -120,35 +132,40 @@ export default function App() {
     showToast('Perubahan diulangi');
   }, [historyFuture, project, showToast]);
 
-  // Keep timeRef synced
-  useEffect(() => {
-    timeRef.current = currentTime;
-  }, [currentTime]);
-
-  // Playback loop
+  // Monotonic playback loop — never fights React state or jumps backward
   useEffect(() => {
     if (!isPlaying) {
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      if (seekAudioTimerRef.current) {
+        window.clearTimeout(seekAudioTimerRef.current);
+        seekAudioTimerRef.current = null;
+      }
       audioEngineRef.current?.stopAll();
       return;
     }
 
-    lastFramePerfRef.current = performance.now();
-    void audioEngineRef.current?.startPlayback(project, timeRef.current);
+    playStartTimeRef.current = timeRef.current;
+    playStartPerfRef.current = performance.now();
+    void audioEngineRef.current?.startPlayback(projectRef.current, timeRef.current);
 
     const step = (now: number) => {
-      const dt = Math.min(0.1, (now - lastFramePerfRef.current) / 1000);
-      lastFramePerfRef.current = now;
-      const next = timeRef.current + dt;
+      const dur = totalDurationRef.current;
+      const elapsed = Math.max(0, (now - playStartPerfRef.current) / 1000);
+      const next = playStartTimeRef.current + elapsed;
 
-      if (next >= totalDuration) {
-        if (isLooping) {
+      if (next >= dur) {
+        if (isLoopingRef.current) {
+          playStartTimeRef.current = 0;
+          playStartPerfRef.current = now;
           timeRef.current = 0;
           setCurrentTime(0);
-          void audioEngineRef.current?.startPlayback(project, 0);
+          void audioEngineRef.current?.startPlayback(projectRef.current, 0);
         } else {
-          timeRef.current = totalDuration;
-          setCurrentTime(totalDuration);
+          timeRef.current = dur;
+          setCurrentTime(dur);
           setIsPlaying(false);
           return;
         }
@@ -162,29 +179,51 @@ export default function App() {
 
     rafRef.current = requestAnimationFrame(step);
     return () => {
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
-    };
-  }, [isPlaying, totalDuration, isLooping, project]);
-
-  const handleSeek = useCallback(
-    (time: number) => {
-      const clamped = Math.max(0, Math.min(totalDuration, time));
-      timeRef.current = clamped;
-      setCurrentTime(clamped);
-      if (isPlaying) {
-        void audioEngineRef.current?.startPlayback(project, clamped);
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
       }
-    },
-    [totalDuration, isPlaying, project]
-  );
+    };
+  }, [isPlaying]);
+
+  // Resync live audio cleanly when clips/tracks/language change during playback
+  // without restarting or bouncing the visual playhead clock
+  useEffect(() => {
+    if (!isPlayingRef.current) return;
+    if (seekAudioTimerRef.current) window.clearTimeout(seekAudioTimerRef.current);
+    seekAudioTimerRef.current = window.setTimeout(() => {
+      if (isPlayingRef.current) {
+        void audioEngineRef.current?.startPlayback(projectRef.current, timeRef.current);
+      }
+    }, 30);
+  }, [project.clips, project.tracks, project.activeLanguage]);
+
+  const handleSeek = useCallback((time: number) => {
+    const clamped = Math.max(0, Math.min(totalDurationRef.current, Number.isFinite(time) ? time : 0));
+    timeRef.current = clamped;
+    playStartTimeRef.current = clamped;
+    playStartPerfRef.current = performance.now();
+    setCurrentTime(clamped);
+
+    if (isPlayingRef.current) {
+      if (seekAudioTimerRef.current) window.clearTimeout(seekAudioTimerRef.current);
+      seekAudioTimerRef.current = window.setTimeout(() => {
+        if (isPlayingRef.current) {
+          void audioEngineRef.current?.startPlayback(projectRef.current, timeRef.current);
+        }
+      }, 90);
+    }
+  }, []);
 
   const handleTogglePlay = useCallback(() => {
-    if (!isPlaying && timeRef.current >= totalDuration - 0.05) {
+    if (!isPlayingRef.current && timeRef.current >= totalDurationRef.current - 0.05) {
       timeRef.current = 0;
+      playStartTimeRef.current = 0;
+      playStartPerfRef.current = performance.now();
       setCurrentTime(0);
     }
     setIsPlaying((p) => !p);
-  }, [isPlaying, totalDuration]);
+  }, []);
 
   const handleUpdateClip = useCallback(
     (clipId: string, patch: Partial<TimelineClip>, recordHistory = false) => {
@@ -366,21 +405,23 @@ export default function App() {
     showToast('Judul baru ditambahkan ke trek T1');
   }, [commitHistory, project.tracks, currentTime, showToast]);
 
-  // Split clip at playhead
+  // Split clip at playhead (uses live timeRef.current so cuts are always accurate)
   const handleSplit = useCallback(
     (targetClipId?: string) => {
+      const playTime = timeRef.current;
       const preferredId = targetClipId ?? selectedClipId;
+      const currentProject = projectRef.current;
       const target =
-        project.clips.find(
+        currentProject.clips.find(
           (c) =>
             c.id === preferredId &&
-            currentTime > c.startTime + 0.15 &&
-            currentTime < c.startTime + c.duration - 0.15
+            playTime > c.startTime + 0.15 &&
+            playTime < c.startTime + c.duration - 0.15
         ) ??
-        project.clips.find(
+        currentProject.clips.find(
           (c) =>
-            currentTime > c.startTime + 0.15 &&
-            currentTime < c.startTime + c.duration - 0.15
+            playTime > c.startTime + 0.15 &&
+            playTime < c.startTime + c.duration - 0.15
         );
 
       if (!target) {
@@ -388,28 +429,31 @@ export default function App() {
         return;
       }
 
-      const track = project.tracks.find((t) => t.id === target.trackId);
+      const track = currentProject.tracks.find((t) => t.id === target.trackId);
       if (track?.locked) {
         showToast('Trek terkunci — buka kunci terlebih dahulu');
         return;
       }
 
-      const splitAt = Number(currentTime.toFixed(2));
+      const splitAt = Number(playTime.toFixed(2));
       const clipEnd = target.startTime + target.duration;
       const firstDur = Number((splitAt - target.startTime).toFixed(2));
       const secondDur = Number((clipEnd - splitAt).toFixed(2));
-      if (firstDur < 0.08 || secondDur < 0.08) {
+      if (!Number.isFinite(firstDur) || !Number.isFinite(secondDur) || firstDur < 0.08 || secondDur < 0.08) {
         showToast('Posisi potong terlalu dekat dengan tepi klip');
         return;
       }
+
+      const safeSpeed = Number.isFinite(target.speed) && target.speed > 0 ? target.speed : 1;
+      const safeOffset = Number.isFinite(target.sourceOffset) && target.sourceOffset >= 0 ? target.sourceOffset : 0;
 
       commitHistory();
 
       // Slice audio waveform proportionally so both halves display accurate peaks
       let firstWaveform = target.waveform;
       let secondWaveform = target.waveform;
-      if (target.waveform && target.waveform.length >= 2) {
-        const ratio = Math.max(0.01, Math.min(0.99, firstDur / target.duration));
+      if (Array.isArray(target.waveform) && target.waveform.length >= 2) {
+        const ratio = Math.max(0.01, Math.min(0.99, firstDur / Math.max(0.01, target.duration)));
         const splitIdx = Math.max(1, Math.min(target.waveform.length - 1, Math.round(target.waveform.length * ratio)));
         firstWaveform = target.waveform.slice(0, splitIdx);
         secondWaveform = target.waveform.slice(splitIdx);
@@ -421,7 +465,7 @@ export default function App() {
         name: `${target.name} (2)`,
         startTime: splitAt,
         duration: secondDur,
-        sourceOffset: Number((target.sourceOffset + firstDur * target.speed).toFixed(2)),
+        sourceOffset: Number((safeOffset + firstDur * safeSpeed).toFixed(2)),
         transitionIn: 'none',
         waveform: secondWaveform,
       };
@@ -433,9 +477,9 @@ export default function App() {
         ),
       }));
       setSelectedClipId(second.id);
-      showToast(`Klip dipotong pada ${splitAt.toFixed(1)}s`);
+      showToast(`Klip "${target.name}" dipotong pada ${splitAt.toFixed(1)}s`);
     },
-    [project.clips, project.tracks, selectedClipId, currentTime, commitHistory, showToast]
+    [selectedClipId, commitHistory, showToast]
   );
 
   // Merge selected clip with next clip on same track
