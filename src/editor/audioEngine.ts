@@ -113,7 +113,7 @@ export class StudioAudioEngine {
       return clipEnd > safeFrom && clip.duration > 0.02;
     });
 
-    // Preload all needed AudioBuffers in parallel before capturing the audio clock
+    // Preload any uncached AudioBuffers only when needed — if already cached, schedule SYNCHRONOUSLY with zero await delay!
     const uniqueSrcs = Array.from(
       new Set(
         eligible
@@ -124,15 +124,16 @@ export class StudioAudioEngine {
       )
     );
 
-    const decodedEntries = await Promise.all(
-      uniqueSrcs.map(async (src) => [src, await this.loadBuffer(src)] as const)
-    );
-
-    // Abort if another seek, stop, split, or play happened while decoding
-    if (token !== this.playbackToken) return;
+    const missingSrcs = uniqueSrcs.filter((src) => !this.bufferCache.has(src));
+    if (missingSrcs.length > 0) {
+      await Promise.all(missingSrcs.map((src) => this.loadBuffer(src)));
+      // Abort if another seek, stop, split, or play happened while decoding
+      if (token !== this.playbackToken) return;
+    }
 
     const loadedBuffers = new Map<string, AudioBuffer>();
-    for (const [src, buf] of decodedEntries) {
+    for (const src of uniqueSrcs) {
+      const buf = this.bufferCache.get(src);
       if (buf) loadedBuffers.set(src, buf);
     }
 

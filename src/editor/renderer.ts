@@ -114,12 +114,13 @@ function syncVideoElement(
   const clampedTarget = Math.min(Math.max(0, video.duration - 0.04), Math.max(0, targetTime));
   const safeSpeed = Math.max(0.25, Math.min(4, speed));
 
-  if (isPlaying && !isExport) {
+  if (isPlaying) {
     if (Math.abs(video.playbackRate - safeSpeed) > 0.01) {
       video.playbackRate = safeSpeed;
     }
-    // Only correct large drift while playing so we never interrupt native smooth decoding
-    if (!video.seeking && Math.abs(video.currentTime - clampedTarget) > 0.45) {
+    // During export, use a slightly tighter drift tolerance while still letting native decoding run smoothly
+    const driftLimit = isExport ? 0.35 : 0.45;
+    if (!video.seeking && Math.abs(video.currentTime - clampedTarget) > driftLimit) {
       try {
         video.currentTime = clampedTarget;
       } catch {
@@ -164,7 +165,9 @@ export async function preloadAllVisualAssets(assets: MediaAsset[], cache: MediaC
                 return;
               }
               const img = existing ?? new Image();
-              img.crossOrigin = 'anonymous';
+              if (!asset.src.startsWith('blob:') && !asset.src.startsWith('data:')) {
+                img.crossOrigin = 'anonymous';
+              }
               img.onload = () => resolve();
               img.onerror = () => resolve();
               if (!existing) {
@@ -178,17 +181,25 @@ export async function preloadAllVisualAssets(assets: MediaAsset[], cache: MediaC
                 return;
               }
               const video = existing ?? document.createElement('video');
-              video.crossOrigin = 'anonymous';
+              if (!asset.src.startsWith('blob:') && !asset.src.startsWith('data:')) {
+                video.crossOrigin = 'anonymous';
+              }
               video.playsInline = true;
               video.muted = true;
               video.preload = 'auto';
-              video.onloadeddata = () => resolve();
-              video.onerror = () => resolve();
+              const done = () => {
+                video.removeEventListener('loadeddata', done);
+                video.removeEventListener('error', done);
+                resolve();
+              };
+              video.addEventListener('loadeddata', done);
+              video.addEventListener('error', done);
               if (!existing) {
                 video.src = asset.src;
+                video.load();
                 cache.videos.set(asset.id, video);
               }
-              setTimeout(resolve, 2500);
+              setTimeout(done, 2500);
             }
           })
       )
@@ -1100,7 +1111,7 @@ export function renderFrame(
   }
 
   // Pause any cached videos that are no longer active on this frame
-  if (options.isPlaying && !options.isExport) {
+  if (options.isPlaying) {
     cache.videos.forEach((vid, id) => {
       if (!activeAssetIds.has(id) && !vid.paused) {
         try {

@@ -27,6 +27,7 @@ import { ASPECT_RATIOS, LANGUAGES, RESOLUTION_MAP } from '../editor/presets';
 import { formatShortTime, getOutputDimensions } from '../editor/utils';
 import {
   type MediaCache,
+  pauseAllCachedVideos,
   preloadAllVisualAssets,
   renderFrame,
 } from '../editor/renderer';
@@ -439,6 +440,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     } catch {
       // ignore
     }
+    pauseAllCachedVideos(mediaCache);
     audioRef.current?.stopAll();
     setStatus('idle');
     setProgress(0);
@@ -473,7 +475,42 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         throw new Error('Browser tidak mendukung rendering kanvas untuk export.');
       }
 
-      renderFrame(ctx, project, 0, mediaCache, { isExport: true });
+      // Align any video clips active at t=0 to their exact sourceOffset before starting recording
+      const initialVideoTargets = project.clips
+        .filter((c) => c.kind === 'video' && c.assetId && c.startTime <= 0.05 && c.startTime + c.duration > 0)
+        .map((c) => ({ assetId: c.assetId!, offset: Math.max(0, c.sourceOffset || 0) }));
+
+      await Promise.all(
+        initialVideoTargets.map(
+          ({ assetId, offset }) =>
+            new Promise<void>((resolve) => {
+              const video = mediaCache.videos.get(assetId);
+              if (!video || !Number.isFinite(video.duration) || video.duration <= 0) {
+                resolve();
+                return;
+              }
+              const clamped = Math.min(Math.max(0, video.duration - 0.04), offset);
+              if (Math.abs(video.currentTime - clamped) <= 0.05 && !video.seeking) {
+                resolve();
+                return;
+              }
+              const done = () => {
+                video.removeEventListener('seeked', done);
+                resolve();
+              };
+              video.addEventListener('seeked', done);
+              try {
+                video.pause();
+                video.currentTime = clamped;
+              } catch {
+                done();
+              }
+              setTimeout(done, 1200);
+            })
+        )
+      );
+
+      renderFrame(ctx, project, 0, mediaCache, { isExport: true, isPlaying: false });
 
       const videoStream = offscreen.captureStream(settings.fps);
       const tracks: MediaStreamTrack[] = [...videoStream.getVideoTracks()];
@@ -519,7 +556,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         });
       }
 
+      // Start native video playback together with audio so video and audio stay tightly synced
       const startPerf = performance.now();
+      renderFrame(ctx, project, 0, mediaCache, { isExport: true, isPlaying: true });
       const frameInterval = 1000 / settings.fps;
       let nextFrameAt = startPerf;
 
@@ -533,6 +572,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           if (t >= totalDuration) {
             renderFrame(ctx, project, Math.max(0, totalDuration - 0.01), mediaCache, {
               isExport: true,
+              isPlaying: true,
             });
             setProgress(100);
             setElapsed(totalDuration);
@@ -540,7 +580,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             return;
           }
           if (now >= nextFrameAt) {
-            renderFrame(ctx, project, t, mediaCache, { isExport: true });
+            renderFrame(ctx, project, t, mediaCache, { isExport: true, isPlaying: true });
             nextFrameAt = now + frameInterval * 0.85;
             setProgress(Math.min(99, (t / totalDuration) * 100));
             setElapsed(t);
@@ -550,15 +590,19 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         requestAnimationFrame(tick);
       });
 
+      pauseAllCachedVideos(mediaCache);
       audioEngine.stopAll();
       if (recorder.state !== 'inactive') {
         recorder.stop();
       }
-      videoStream.getTracks().forEach((tr) => tr.stop());
 
-      if (cancelRef.current) return;
+      if (cancelRef.current) {
+        videoStream.getTracks().forEach((tr) => tr.stop());
+        return;
+      }
 
       const blob = await completion;
+      videoStream.getTracks().forEach((tr) => tr.stop());
       const url = URL.createObjectURL(blob);
       setRenderedBlob(blob);
       setDownloadUrl(url);
@@ -581,6 +625,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
       setStatus('done');
     } catch (err) {
+      pauseAllCachedVideos(mediaCache);
       audioRef.current?.stopAll();
       setStatus('error');
       setErrorMsg(

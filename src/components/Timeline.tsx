@@ -199,13 +199,20 @@ export const Timeline: React.FC<TimelineProps> = ({
     onSelectClip(clip.id);
     onCommitHistory();
 
+    const asset = clip.assetId ? assetMap.get(clip.assetId) : undefined;
+    const safeSpeed = Number.isFinite(clip.speed) && clip.speed > 0 ? clip.speed : 1;
+    const safeOrigOffset = Number.isFinite(clip.sourceOffset) && clip.sourceOffset >= 0 ? clip.sourceOffset : 0;
+    const hasMediaDuration =
+      Boolean(asset && (asset.kind === 'audio' || asset.kind === 'video') && Number.isFinite(asset.duration) && asset.duration > 0);
+    const maxSourceDuration = hasMediaDuration ? asset!.duration : Infinity;
+
     const state = {
       clipId: clip.id,
       mode,
       startX: e.clientX,
       origStart: clip.startTime,
       origDuration: clip.duration,
-      origOffset: clip.sourceOffset,
+      origOffset: safeOrigOffset,
     };
     setDragState(state);
 
@@ -215,23 +222,39 @@ export const Timeline: React.FC<TimelineProps> = ({
         const nextStart = Math.max(0, snapTime(state.origStart + deltaSec, state.clipId));
         onUpdateClip(state.clipId, { startTime: Number(nextStart.toFixed(2)) }, false);
       } else if (state.mode === 'trim-left') {
-        const clamped = Math.max(-state.origStart, Math.min(state.origDuration - 0.3, deltaSec));
-        const nextStart = Math.max(0, snapTime(state.origStart + clamped, state.clipId));
-        const appliedDelta = nextStart - state.origStart;
-        const nextDur = Math.max(0.3, state.origDuration - appliedDelta);
+        // Never allow trimming earlier than timeline 0 or earlier than sourceOffset 0 (keeps audio in exact sync!)
+        const minDeltaByStart = -state.origStart;
+        const minDeltaBySource = hasMediaDuration ? -state.origOffset / safeSpeed : -Infinity;
+        const minDelta = Math.max(minDeltaByStart, minDeltaBySource);
+        const maxDelta = state.origDuration - 0.25;
+        const clampedDelta = Math.max(minDelta, Math.min(maxDelta, deltaSec));
+
+        const snappedStart = Math.max(
+          state.origStart + minDelta,
+          Math.min(state.origStart + maxDelta, snapTime(state.origStart + clampedDelta, state.clipId))
+        );
+        const appliedDelta = snappedStart - state.origStart;
+        const nextDur = Math.max(0.25, state.origDuration - appliedDelta);
+        const nextOffset = Math.max(0, state.origOffset + appliedDelta * safeSpeed);
         onUpdateClip(
           state.clipId,
           {
-            startTime: Number(nextStart.toFixed(2)),
+            startTime: Number(snappedStart.toFixed(2)),
             duration: Number(nextDur.toFixed(2)),
-            sourceOffset: Math.max(0, Number((state.origOffset + appliedDelta).toFixed(2))),
+            sourceOffset: Number(nextOffset.toFixed(2)),
           },
           false
         );
       } else if (state.mode === 'trim-right') {
-        const rawEnd = state.origStart + Math.max(0.3, state.origDuration + deltaSec);
-        const snappedEnd = snapTime(rawEnd, state.clipId);
-        const nextDur = Math.max(0.3, snappedEnd - state.origStart);
+        const maxDurBySource = hasMediaDuration
+          ? Math.max(0.25, (maxSourceDuration - state.origOffset) / safeSpeed)
+          : Infinity;
+        const rawEnd = state.origStart + Math.max(0.25, Math.min(maxDurBySource, state.origDuration + deltaSec));
+        const snappedEnd = Math.min(
+          state.origStart + maxDurBySource,
+          Math.max(state.origStart + 0.25, snapTime(rawEnd, state.clipId))
+        );
+        const nextDur = Math.max(0.25, snappedEnd - state.origStart);
         onUpdateClip(state.clipId, { duration: Number(nextDur.toFixed(2)) }, false);
       }
     };
@@ -240,10 +263,12 @@ export const Timeline: React.FC<TimelineProps> = ({
       setDragState(null);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   const canMerge = useMemo(() => {
@@ -593,14 +618,26 @@ export const Timeline: React.FC<TimelineProps> = ({
                             />
                           )}
 
-                          {/* Waveform bars for audio/voiceover clips */}
-                          {(clip.kind === 'audio' || (clip.waveform && clip.waveform.length > 0)) && (
-                            <div className="absolute inset-x-1 inset-y-1 flex items-end gap-[2px] opacity-55 pointer-events-none overflow-hidden">
-                              {(clip.waveform && clip.waveform.length > 0
-                                ? clip.waveform
-                                : Array.from({ length: 40 }, (_, i) => 0.3 + 0.4 * Math.abs(Math.sin(i * 0.7)))
-                              ).map(
-                                (amp, i) => (
+                          {/* Waveform bars computed accurately from sourceOffset & duration */}
+                          {(clip.kind === 'audio' || (clip.waveform && clip.waveform.length > 0)) && (() => {
+                            const fullWave = asset?.waveform && asset.waveform.length >= 2 ? asset.waveform : null;
+                            let displayWave: number[];
+                            if (fullWave && asset && asset.duration > 0.05) {
+                              const safeSpeed = Number.isFinite(clip.speed) && clip.speed > 0 ? clip.speed : 1;
+                              const safeOffset = Number.isFinite(clip.sourceOffset) && clip.sourceOffset >= 0 ? clip.sourceOffset : 0;
+                              const startRatio = Math.max(0, Math.min(0.98, safeOffset / asset.duration));
+                              const endRatio = Math.max(startRatio + 0.02, Math.min(1, (safeOffset + clip.duration * safeSpeed) / asset.duration));
+                              const sIdx = Math.floor(startRatio * fullWave.length);
+                              const eIdx = Math.max(sIdx + 1, Math.ceil(endRatio * fullWave.length));
+                              displayWave = fullWave.slice(sIdx, eIdx);
+                            } else if (clip.waveform && clip.waveform.length > 0) {
+                              displayWave = clip.waveform;
+                            } else {
+                              displayWave = Array.from({ length: 40 }, (_, i) => 0.3 + 0.4 * Math.abs(Math.sin(i * 0.7)));
+                            }
+                            return (
+                              <div className="absolute inset-x-1 inset-y-1 flex items-end gap-[2px] opacity-55 pointer-events-none overflow-hidden">
+                                {displayWave.map((amp, i) => (
                                   <div
                                     key={i}
                                     className="flex-1 rounded-t-xs"
@@ -610,10 +647,10 @@ export const Timeline: React.FC<TimelineProps> = ({
                                       minWidth: 2,
                                     }}
                                   />
-                                )
-                              )}
-                            </div>
-                          )}
+                                ))}
+                              </div>
+                            );
+                          })()}
 
                           {/* Clip label & quiet metadata */}
                           <div className="relative z-10 h-full px-2 flex flex-col justify-between py-0.5 pointer-events-none">
@@ -716,7 +753,7 @@ export const Timeline: React.FC<TimelineProps> = ({
         const track = project.tracks.find((t) => t.id === clip.trackId);
         const locked = Boolean(track?.locked);
         const canSplitHere =
-          currentTime > clip.startTime + 0.15 && currentTime < clip.startTime + clip.duration - 0.15;
+          currentTime > clip.startTime + 0.12 && currentTime < clip.startTime + clip.duration - 0.12;
         const hasAudio = clip.kind === 'video' || clip.kind === 'audio';
 
         return (

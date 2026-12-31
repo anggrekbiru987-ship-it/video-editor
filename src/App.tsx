@@ -195,7 +195,7 @@ export default function App() {
       if (isPlayingRef.current) {
         void audioEngineRef.current?.startPlayback(projectRef.current, timeRef.current);
       }
-    }, 30);
+    }, 100);
   }, [project.clips, project.tracks, project.activeLanguage]);
 
   const handleSeek = useCallback((time: number) => {
@@ -415,13 +415,13 @@ export default function App() {
         currentProject.clips.find(
           (c) =>
             c.id === preferredId &&
-            playTime > c.startTime + 0.15 &&
-            playTime < c.startTime + c.duration - 0.15
+            playTime > c.startTime + 0.12 &&
+            playTime < c.startTime + c.duration - 0.12
         ) ??
         currentProject.clips.find(
           (c) =>
-            playTime > c.startTime + 0.15 &&
-            playTime < c.startTime + c.duration - 0.15
+            playTime > c.startTime + 0.12 &&
+            playTime < c.startTime + c.duration - 0.12
         );
 
       if (!target) {
