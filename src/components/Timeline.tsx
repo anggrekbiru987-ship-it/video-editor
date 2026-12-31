@@ -51,7 +51,7 @@ interface TimelineProps {
   onCommitHistory: () => void;
 }
 
-const HEADER_W = 188;
+const HEADER_W = 208;
 
 export const Timeline: React.FC<TimelineProps> = ({
   project,
@@ -82,6 +82,9 @@ export const Timeline: React.FC<TimelineProps> = ({
   onCommitHistory,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const timelineInnerRef = useRef<HTMLDivElement>(null);
+  const [hoverX, setHoverX] = useState<number | null>(null);
+  const [isScrubbing, setIsScrubbing] = useState(false);
   const [contextMenu, setContextMenu] = useState<{
     clipId: string;
     x: number;
@@ -127,21 +130,46 @@ export const Timeline: React.FC<TimelineProps> = ({
     return arr;
   }, [totalDuration, rulerStep]);
 
-  const handleRulerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const updateTime = (clientX: number) => {
-      const x = clientX - rect.left;
-      const t = Math.max(0, Math.min(totalDuration, x / zoom));
-      onSeek(t);
+  const clientXToTime = (clientX: number): number => {
+    const el = timelineInnerRef.current;
+    if (!el) return 0;
+    const rect = el.getBoundingClientRect();
+    const x = clientX - rect.left;
+    return Math.max(0, Math.min(totalDuration, x / zoom));
+  };
+
+  const startPlayheadScrub = (e: React.PointerEvent, clearSelection = false) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setContextMenu(null);
+    if (clearSelection) {
+      onSelectClip(null);
+    }
+    setIsScrubbing(true);
+    onSeek(clientXToTime(e.clientX));
+
+    const onMove = (ev: PointerEvent) => {
+      onSeek(clientXToTime(ev.clientX));
     };
-    updateTime(e.clientX);
-    const onMove = (ev: PointerEvent) => updateTime(ev.clientX);
     const onUp = () => {
+      setIsScrubbing(false);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const handleTimelineHover = (e: React.PointerEvent<HTMLDivElement>) => {
+    const el = timelineInnerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const maxX = Math.max(0, totalDuration * zoom);
+    setHoverX(Math.max(0, Math.min(maxX, x)));
   };
 
   const snapTime = (candidate: number, excludeId: string): number => {
@@ -376,6 +404,7 @@ export const Timeline: React.FC<TimelineProps> = ({
           <div className="flex-1 overflow-y-auto overflow-x-hidden">
             {project.tracks.map((track) => {
               const isAudio = track.type === 'audio' || track.type === 'multilingual' || track.type === 'voiceover';
+              const hasTrackAudio = isAudio || track.type === 'video' || track.type === 'overlay';
               return (
                 <div
                   key={track.id}
@@ -411,18 +440,20 @@ export const Timeline: React.FC<TimelineProps> = ({
                   </div>
 
                   <div className="flex items-center gap-0.5 shrink-0">
-                    {isAudio ? (
+                    {hasTrackAudio && (
                       <button
                         type="button"
                         onClick={() => onUpdateTrack(track.id, { muted: !track.muted })}
                         className={`p-1 rounded hover:bg-[#222632] ${
                           track.muted ? 'text-red-400' : 'text-[#7C8496] hover:text-white'
                         }`}
-                        title={track.muted ? 'Nyalakan audio trek' : 'Bisukan trek'}
+                        title={track.muted ? `Nyalakan suara ${track.label}` : `Bisukan suara ${track.label}`}
+                        aria-label={track.muted ? `Nyalakan suara ${track.label}` : `Bisukan suara ${track.label}`}
                       >
                         {track.muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
                       </button>
-                    ) : (
+                    )}
+                    {!isAudio && (
                       <button
                         type="button"
                         onClick={() => onUpdateTrack(track.id, { visible: !track.visible })}
@@ -459,11 +490,18 @@ export const Timeline: React.FC<TimelineProps> = ({
           }}
           className="flex-1 min-w-0 overflow-auto relative bg-[#0D0F13]"
         >
-          <div style={{ width: timelineWidth }} className="relative min-h-full flex flex-col">
+          <div
+            ref={timelineInnerRef}
+            style={{ width: timelineWidth }}
+            onPointerMove={handleTimelineHover}
+            onPointerLeave={() => setHoverX(null)}
+            className="relative min-h-full flex flex-col"
+          >
             {/* Time Ruler */}
             <div
-              onPointerDown={handleRulerPointerDown}
+              onPointerDown={(e) => startPlayheadScrub(e, false)}
               className="sticky top-0 z-20 h-7 bg-[#121419] border-b border-[#232732] cursor-ew-resize"
+              title="Klik atau seret di mana saja untuk memindahkan playhead"
             >
               {ticks.map((sec) => (
                 <div
@@ -479,10 +517,10 @@ export const Timeline: React.FC<TimelineProps> = ({
               ))}
             </div>
 
-            {/* Track Lanes */}
+            {/* Track Lanes — clicking/dragging anywhere outside a clip moves the yellow playhead */}
             <div
-              className="relative flex-1"
-              onClick={() => onSelectClip(null)}
+              className={`relative flex-1 ${isScrubbing ? 'cursor-ew-resize' : 'cursor-pointer'}`}
+              onPointerDown={(e) => startPlayheadScrub(e, true)}
             >
               {project.tracks.map((track) => {
                 const trackClips = project.clips.filter((c) => c.trackId === track.id);
@@ -556,15 +594,18 @@ export const Timeline: React.FC<TimelineProps> = ({
                           )}
 
                           {/* Waveform bars for audio/voiceover clips */}
-                          {(clip.kind === 'audio' || clip.waveform) && (
+                          {(clip.kind === 'audio' || (clip.waveform && clip.waveform.length > 0)) && (
                             <div className="absolute inset-x-1 inset-y-1 flex items-end gap-[2px] opacity-55 pointer-events-none overflow-hidden">
-                              {(clip.waveform ?? Array.from({ length: 40 }, (_, i) => 0.3 + 0.4 * Math.abs(Math.sin(i * 0.7)))).map(
+                              {(clip.waveform && clip.waveform.length > 0
+                                ? clip.waveform
+                                : Array.from({ length: 40 }, (_, i) => 0.3 + 0.4 * Math.abs(Math.sin(i * 0.7)))
+                              ).map(
                                 (amp, i) => (
                                   <div
                                     key={i}
                                     className="flex-1 rounded-t-xs"
                                     style={{
-                                      height: `${Math.round(amp * 100)}%`,
+                                      height: `${Math.max(4, Math.round(amp * 100))}%`,
                                       backgroundColor: track.color,
                                       minWidth: 2,
                                     }}
@@ -577,9 +618,14 @@ export const Timeline: React.FC<TimelineProps> = ({
                           {/* Clip label & quiet metadata */}
                           <div className="relative z-10 h-full px-2 flex flex-col justify-between py-0.5 pointer-events-none">
                             <div className="flex items-center justify-between gap-2 min-w-0">
-                              <span className="text-[11px] font-medium text-white truncate drop-shadow">
-                                {clip.language ? `${clip.language.toUpperCase()} · ` : ''}
-                                {clip.name}
+                              <span className="flex items-center gap-1 text-[11px] font-medium text-white truncate drop-shadow min-w-0">
+                                {(clip.kind === 'video' || clip.kind === 'audio') && (clip.muted || track.muted) && (
+                                  <VolumeX className="w-3 h-3 text-red-400 shrink-0" />
+                                )}
+                                <span className="truncate">
+                                  {clip.language ? `${clip.language.toUpperCase()} · ` : ''}
+                                  {clip.name}
+                                </span>
                               </span>
                               <span className="text-[10px] font-mono tabular-nums text-white/75 shrink-0">
                                 {clip.duration.toFixed(1)}s
@@ -619,12 +665,45 @@ export const Timeline: React.FC<TimelineProps> = ({
                 );
               })}
 
-              {/* Playhead vertical needle */}
+              {project.clips.length === 0 && (
+                <div className="absolute inset-0 flex items-center justify-center pointer-events-none px-6">
+                  <p className="text-xs text-[#6B7385] text-center">
+                    Timeline kosong — impor media lalu klik tombol + untuk menambahkan klip.
+                  </p>
+                </div>
+              )}
+
+              {/* Subtle hover cursor guide showing where playhead will jump */}
+              {hoverX !== null && !dragState && !isScrubbing && totalDuration > 0 && (
+                <div
+                  style={{ left: hoverX }}
+                  className="absolute -top-7 bottom-0 w-px bg-[#E59F24]/30 z-10 pointer-events-none"
+                />
+              )}
+            </div>
+
+            {/* Full-height draggable Yellow Playhead (needle + top handle) */}
+            <div
+              style={{ left: currentTime * zoom }}
+              onPointerDown={(e) => startPlayheadScrub(e, false)}
+              className="group/playhead absolute top-0 bottom-0 w-4 -translate-x-1/2 z-30 cursor-ew-resize touch-none"
+              title="Seret pemilih waktu (playhead) kuning ke posisi mana saja"
+            >
+              {/* Yellow vertical line */}
               <div
-                style={{ left: currentTime * zoom }}
-                className="absolute top-0 bottom-0 w-px bg-[#E59F24] z-30 pointer-events-none"
-              >
-                <div className="absolute -top-7 -translate-x-1/2 w-3 h-3.5 bg-[#E59F24] [clip-path:polygon(0%_0%,100%_0%,100%_65%,50%_100%,0%_65%)]" />
+                className={`absolute top-0 bottom-0 left-1/2 -translate-x-1/2 bg-[#E59F24] transition-all pointer-events-none ${
+                  isScrubbing
+                    ? 'w-[2.5px] shadow-[0_0_8px_rgba(229,159,36,0.75)]'
+                    : 'w-[1.5px] group-hover/playhead:w-[2.5px] group-hover/playhead:shadow-[0_0_8px_rgba(229,159,36,0.6)]'
+                }`}
+              />
+              {/* Sticky top handle cap */}
+              <div className="sticky top-0 flex justify-center pointer-events-none">
+                <div
+                  className={`w-3.5 h-4 bg-[#E59F24] [clip-path:polygon(0%_0%,100%_0%,100%_60%,50%_100%,0%_60%)] transition-transform ${
+                    isScrubbing ? 'scale-110' : 'group-hover/playhead:scale-110'
+                  }`}
+                />
               </div>
             </div>
           </div>

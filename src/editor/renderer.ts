@@ -11,24 +11,44 @@ import { hexToRgb } from './utils';
 export interface MediaCache {
   images: Map<string, HTMLImageElement>;
   videos: Map<string, HTMLVideoElement>;
+  lastFrames: Map<string, HTMLCanvasElement>;
 }
 
 export function createMediaCache(): MediaCache {
   return {
     images: new Map(),
     videos: new Map(),
+    lastFrames: new Map(),
   };
+}
+
+export function pauseAllCachedVideos(cache: MediaCache): void {
+  cache.videos.forEach((video) => {
+    if (!video.paused) {
+      try {
+        video.pause();
+      } catch {
+        // ignore
+      }
+    }
+  });
 }
 
 export function ensureAssetLoaded(
   asset: MediaAsset,
-  cache: MediaCache
+  cache: MediaCache,
+  onMediaReady?: () => void
 ): HTMLImageElement | HTMLVideoElement | null {
   if (asset.kind === 'image') {
     let img = cache.images.get(asset.id);
     if (!img) {
       img = new Image();
-      img.crossOrigin = 'anonymous';
+      if (!asset.src.startsWith('blob:') && !asset.src.startsWith('data:')) {
+        img.crossOrigin = 'anonymous';
+      }
+      if (onMediaReady) {
+        img.onload = () => onMediaReady();
+      }
       img.src = asset.src;
       cache.images.set(asset.id, img);
     }
@@ -38,16 +58,96 @@ export function ensureAssetLoaded(
     let video = cache.videos.get(asset.id);
     if (!video) {
       video = document.createElement('video');
-      video.crossOrigin = 'anonymous';
+      if (!asset.src.startsWith('blob:') && !asset.src.startsWith('data:')) {
+        video.crossOrigin = 'anonymous';
+      }
       video.playsInline = true;
       video.muted = true;
       video.preload = 'auto';
+      if (onMediaReady) {
+        video.addEventListener('loadeddata', onMediaReady);
+        video.addEventListener('seeked', onMediaReady);
+      }
       video.src = asset.src;
+      video.load();
       cache.videos.set(asset.id, video);
     }
-    return video.readyState >= 2 ? video : null;
+    return video;
   }
   return null;
+}
+
+function saveLastFrame(cache: MediaCache, key: string, source: HTMLVideoElement) {
+  if (source.readyState < 2 || !source.videoWidth || !source.videoHeight) return;
+  let frame = cache.lastFrames.get(key);
+  if (!frame) {
+    frame = document.createElement('canvas');
+    cache.lastFrames.set(key, frame);
+  }
+  // Keep reasonable resolution for cached fallback frame without hurting performance
+  const maxW = 1280;
+  const scale = Math.min(1, maxW / source.videoWidth);
+  const fw = Math.max(1, Math.round(source.videoWidth * scale));
+  const fh = Math.max(1, Math.round(source.videoHeight * scale));
+  if (frame.width !== fw || frame.height !== fh) {
+    frame.width = fw;
+    frame.height = fh;
+  }
+  const fctx = frame.getContext('2d');
+  if (fctx) {
+    try {
+      fctx.drawImage(source, 0, 0, fw, fh);
+    } catch {
+      // ignore transient decode error
+    }
+  }
+}
+
+function syncVideoElement(
+  video: HTMLVideoElement,
+  targetTime: number,
+  speed: number,
+  isPlaying: boolean,
+  isExport: boolean
+) {
+  if (!Number.isFinite(video.duration) || video.duration <= 0) return;
+  const clampedTarget = Math.min(Math.max(0, video.duration - 0.04), Math.max(0, targetTime));
+  const safeSpeed = Math.max(0.25, Math.min(4, speed));
+
+  if (isPlaying && !isExport) {
+    if (Math.abs(video.playbackRate - safeSpeed) > 0.01) {
+      video.playbackRate = safeSpeed;
+    }
+    // Only correct large drift while playing so we never interrupt native smooth decoding
+    if (!video.seeking && Math.abs(video.currentTime - clampedTarget) > 0.45) {
+      try {
+        video.currentTime = clampedTarget;
+      } catch {
+        // ignore seek lock
+      }
+    }
+    if (video.paused && clampedTarget < video.duration - 0.06) {
+      void video.play().catch(() => {
+        // ignore autoplay interruption
+      });
+    }
+  } else {
+    if (!video.paused) {
+      try {
+        video.pause();
+      } catch {
+        // ignore
+      }
+    }
+    const tolerance = isExport ? 0.03 : 0.05;
+    if (!video.seeking && Math.abs(video.currentTime - clampedTarget) > tolerance) {
+      try {
+        video.currentTime = clampedTarget;
+      } catch {
+        // ignore seek lock
+      }
+    }
+  }
 }
 
 export async function preloadAllVisualAssets(assets: MediaAsset[], cache: MediaCache): Promise<void> {
@@ -144,7 +244,7 @@ function easeInOutCubic(t: number): number {
 
 function drawCover(
   ctx: CanvasRenderingContext2D,
-  source: HTMLImageElement | HTMLVideoElement,
+  source: HTMLImageElement | HTMLVideoElement | HTMLCanvasElement,
   dx: number,
   dy: number,
   dw: number,
@@ -153,8 +253,18 @@ function drawCover(
   offsetX = 0,
   offsetY = 0
 ) {
-  const sw = source instanceof HTMLVideoElement ? source.videoWidth : source.naturalWidth;
-  const sh = source instanceof HTMLVideoElement ? source.videoHeight : source.naturalHeight;
+  const sw =
+    source instanceof HTMLVideoElement
+      ? source.videoWidth
+      : source instanceof HTMLImageElement
+      ? source.naturalWidth
+      : source.width;
+  const sh =
+    source instanceof HTMLVideoElement
+      ? source.videoHeight
+      : source instanceof HTMLImageElement
+      ? source.naturalHeight
+      : source.height;
   if (!sw || !sh) return;
 
   const sRatio = sw / sh;
@@ -207,11 +317,21 @@ function drawContain(
 }
 
 function applyChromaKeyToCanvas(
-  source: HTMLImageElement | HTMLVideoElement,
+  source: HTMLImageElement | HTMLVideoElement | HTMLCanvasElement,
   chroma: ChromaKeySettings
 ): HTMLCanvasElement {
-  const sw = source instanceof HTMLVideoElement ? source.videoWidth : source.naturalWidth;
-  const sh = source instanceof HTMLVideoElement ? source.videoHeight : source.naturalHeight;
+  const sw =
+    source instanceof HTMLVideoElement
+      ? source.videoWidth
+      : source instanceof HTMLImageElement
+      ? source.naturalWidth
+      : source.width;
+  const sh =
+    source instanceof HTMLVideoElement
+      ? source.videoHeight
+      : source instanceof HTMLImageElement
+      ? source.naturalHeight
+      : source.height;
   // Cap chroma pixel-processing buffer for silky 60fps preview while remaining crisp in 4K
   const maxDim = 960;
   const scale = Math.min(1, maxDim / Math.max(sw || 1, sh || 1));
@@ -446,29 +566,44 @@ function renderSingleClipToCanvas(
   cache: MediaCache,
   timelineTime: number,
   applyGrade: boolean,
-  forceUnstabilized = false
+  forceUnstabilized = false,
+  options: RenderOptions = {},
+  skipVideoSync = false
 ) {
   ctx.clearRect(0, 0, w, h);
   ctx.fillStyle = '#07080A';
   ctx.fillRect(0, 0, w, h);
 
   if (!asset) return;
-  const source = ensureAssetLoaded(asset, cache);
+  const source = ensureAssetLoaded(asset, cache, options.onMediaReady);
   if (!source) return;
 
   const localTime = Math.max(0, timelineTime - clip.startTime);
   const progress = Math.min(1, Math.max(0, localTime / Math.max(0.01, clip.duration)));
 
+  let drawable: HTMLImageElement | HTMLVideoElement | HTMLCanvasElement | null = source;
+
   if (source instanceof HTMLVideoElement) {
-    const target = clip.sourceOffset + localTime * clip.speed;
-    if (Math.abs(source.currentTime - target) > 0.14 && Number.isFinite(source.duration)) {
-      try {
-        source.currentTime = Math.min(Math.max(0, source.duration - 0.05), target);
-      } catch {
-        // Ignore seek lock errors during scrubbing
-      }
+    if (!skipVideoSync) {
+      const target = clip.sourceOffset + localTime * clip.speed;
+      syncVideoElement(
+        source,
+        target,
+        clip.speed,
+        Boolean(options.isPlaying),
+        Boolean(options.isExport)
+      );
+    }
+    if (source.readyState >= 2 && !source.seeking && source.videoWidth > 0) {
+      saveLastFrame(cache, asset.id, source);
+      drawable = source;
+    } else {
+      // Hold previous decoded frame while seeking/buffering so preview NEVER flashes black
+      drawable = cache.lastFrames.get(asset.id) ?? (source.readyState >= 2 ? source : null);
     }
   }
+
+  if (!drawable) return;
 
   // Subtle Ken Burns camera motion on image clips for cinematic video feel
   const kbScale = asset.kind === 'image' ? 1.02 + progress * 0.075 : 1;
@@ -483,7 +618,7 @@ function renderSingleClipToCanvas(
     ctx.filter = buildCssFilter(clip.colorGrade);
   }
   ctx.globalAlpha = clip.opacity;
-  drawCover(ctx, source, 0, 0, w, h, kbScale * stab.scale, kbPanX + stab.offsetX, stab.offsetY);
+  drawCover(ctx, drawable, 0, 0, w, h, kbScale * stab.scale, kbPanX + stab.offsetX, stab.offsetY);
   ctx.restore();
 
   if (applyGrade) {
@@ -784,6 +919,8 @@ export interface RenderOptions {
   compareSplit?: number | null; // 0..1 when Before/After color comparison is enabled
   showGuides?: boolean;
   isExport?: boolean;
+  isPlaying?: boolean;
+  onMediaReady?: () => void;
 }
 
 export function renderFrame(
@@ -815,7 +952,10 @@ export function renderFrame(
 
   const activeV1 = v1Clips.find((c) => time >= c.startTime && time < c.startTime + c.duration);
 
+  const activeAssetIds = new Set<string>();
+
   if (activeV1) {
+    if (activeV1.assetId) activeAssetIds.add(activeV1.assetId);
     const asset = activeV1.assetId ? assetMap.get(activeV1.assetId) : undefined;
     const localT = time - activeV1.startTime;
     const transDur = Math.min(activeV1.transitionDuration, activeV1.duration * 0.8);
@@ -824,7 +964,7 @@ export function renderFrame(
     const toCanvas = getScratch('a', w, h);
     const toCtx = toCanvas.getContext('2d');
     if (toCtx) {
-      renderSingleClipToCanvas(toCtx, w, h, activeV1, asset, cache, time, true);
+      renderSingleClipToCanvas(toCtx, w, h, activeV1, asset, cache, time, true, false, options, false);
     }
 
     if (inTransition) {
@@ -837,6 +977,8 @@ export function renderFrame(
         fromCanvas = getScratch('b', w, h);
         const fromCtx = fromCanvas.getContext('2d');
         if (fromCtx) {
+          // Use cached last frame of previous clip if it's the same video asset to avoid double-seeking
+          const sameAsset = prevClip.assetId === activeV1.assetId;
           renderSingleClipToCanvas(
             fromCtx,
             w,
@@ -845,7 +987,10 @@ export function renderFrame(
             prevAsset,
             cache,
             prevClip.startTime + prevClip.duration - 0.01,
-            true
+            true,
+            false,
+            options,
+            sameAsset
           );
         }
       }
@@ -860,7 +1005,7 @@ export function renderFrame(
       const origCanvas = getScratch('b', w, h);
       const origCtx = origCanvas.getContext('2d');
       if (origCtx) {
-        renderSingleClipToCanvas(origCtx, w, h, activeV1, asset, cache, time, false);
+        renderSingleClipToCanvas(origCtx, w, h, activeV1, asset, cache, time, false, false, options, true);
         ctx.save();
         ctx.beginPath();
         ctx.rect(0, 0, splitX, h);
@@ -898,7 +1043,7 @@ export function renderFrame(
       const rawCanvas = getScratch('b', w, h);
       const rawCtx = rawCanvas.getContext('2d');
       if (rawCtx) {
-        renderSingleClipToCanvas(rawCtx, w, h, activeV1, asset, cache, time, true, true);
+        renderSingleClipToCanvas(rawCtx, w, h, activeV1, asset, cache, time, true, true, options, true);
         ctx.save();
         ctx.beginPath();
         ctx.rect(0, 0, splitX, h);
@@ -924,23 +1069,26 @@ export function renderFrame(
   });
 
   for (const ov of v2Clips) {
+    if (ov.assetId) activeAssetIds.add(ov.assetId);
     const asset = ov.assetId ? assetMap.get(ov.assetId) : undefined;
     if (!asset) continue;
-    const source = ensureAssetLoaded(asset, cache);
+    const source = ensureAssetLoaded(asset, cache, options.onMediaReady);
     if (!source) continue;
 
+    let ovDrawable: HTMLImageElement | HTMLVideoElement | HTMLCanvasElement | null = source;
     if (source instanceof HTMLVideoElement) {
       const target = ov.sourceOffset + (time - ov.startTime) * ov.speed;
-      if (Math.abs(source.currentTime - target) > 0.14 && Number.isFinite(source.duration)) {
-        try {
-          source.currentTime = Math.min(Math.max(0, source.duration - 0.05), target);
-        } catch {
-          // ignore
-        }
+      syncVideoElement(source, target, ov.speed, Boolean(options.isPlaying), Boolean(options.isExport));
+      if (source.readyState >= 2 && !source.seeking && source.videoWidth > 0) {
+        saveLastFrame(cache, asset.id, source);
+        ovDrawable = source;
+      } else {
+        ovDrawable = cache.lastFrames.get(asset.id) ?? (source.readyState >= 2 ? source : null);
       }
     }
+    if (!ovDrawable) continue;
 
-    const keyed = ov.chromaKey.enabled ? applyChromaKeyToCanvas(source, ov.chromaKey) : source;
+    const keyed = ov.chromaKey.enabled ? applyChromaKeyToCanvas(ovDrawable, ov.chromaKey) : ovDrawable;
     ctx.save();
     const localT = time - ov.startTime;
     const fadeIn = Math.min(1, localT / Math.max(0.01, ov.transitionDuration));
@@ -949,6 +1097,19 @@ export function renderFrame(
     ctx.filter = buildCssFilter(ov.colorGrade);
     drawContain(ctx, keyed, w, h, ov.chromaKey);
     ctx.restore();
+  }
+
+  // Pause any cached videos that are no longer active on this frame
+  if (options.isPlaying && !options.isExport) {
+    cache.videos.forEach((vid, id) => {
+      if (!activeAssetIds.has(id) && !vid.paused) {
+        try {
+          vid.pause();
+        } catch {
+          // ignore
+        }
+      }
+    });
   }
 
   // 3. Render T1 Text Overlay Track

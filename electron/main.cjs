@@ -128,12 +128,14 @@ async function createWindow() {
   const { url, server } = await startEmbeddedBackendIfAvailable();
   activeServer = server;
 
+  const iconPath = path.join(__dirname, 'icon.png');
   const win = new BrowserWindow({
     width: 1440,
     height: 900,
     minWidth: 1024,
     minHeight: 680,
     title: 'Kinemara Studio',
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
     backgroundColor: '#0C0D10',
     autoHideMenuBar: true,
     webPreferences: {

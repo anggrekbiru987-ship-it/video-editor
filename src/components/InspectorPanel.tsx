@@ -570,82 +570,92 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 </p>
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
-                {project.assets.map((asset) => {
-                  const targetTrack = asset.isChromaSample
-                    ? 'overlay'
-                    : asset.kind === 'audio'
-                    ? 'audio'
-                    : 'video';
-                  const handleAdd = () => onAddClipFromAsset(asset, targetTrack);
+              {project.assets.length === 0 ? (
+                <div className="py-10 px-4 border border-dashed border-[#272B36] bg-[#0F1115] flex flex-col items-center justify-center text-center gap-2">
+                  <FolderPlus className="w-6 h-6 text-[#5E6678]" />
+                  <p className="text-xs font-medium text-[#B8C0D0]">Pustaka media kosong</p>
+                  <p className="text-[11px] text-[#767E91] leading-relaxed">
+                    Klik Impor Media atau Upload Audio untuk menambahkan video, gambar, atau audio Anda.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2.5">
+                  {project.assets.map((asset) => {
+                    const targetTrack = asset.isChromaSample
+                      ? 'overlay'
+                      : asset.kind === 'audio'
+                      ? 'audio'
+                      : 'video';
+                    const handleAdd = () => onAddClipFromAsset(asset, targetTrack);
 
-                  return (
-                    <div
-                      key={asset.id}
-                      className="group bg-[#0F1115] border border-[#252A36] hover:border-[#3D4456] overflow-hidden flex flex-col transition-colors"
-                    >
-                      <div className="relative aspect-video bg-[#181B22] overflow-hidden">
-                        {asset.thumbnail ? (
-                          <img
-                            src={asset.thumbnail}
-                            alt={asset.name}
-                            referrerPolicy="no-referrer"
-                            className="w-full h-full object-cover"
-                          />
-                        ) : asset.kind === 'video' ? (
-                          <video
-                            src={asset.src}
-                            muted
-                            playsInline
-                            preload="metadata"
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center text-[#6E7688]">
-                            <AudioLines className="w-5 h-5" />
-                          </div>
-                        )}
-
-                        {/* Hover quick-add overlay */}
-                        <button
-                          type="button"
-                          onClick={handleAdd}
-                          className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 flex items-center justify-center gap-1 text-[11px] font-medium text-white transition-opacity"
-                        >
-                          <Plus className="w-3.5 h-3.5 text-[#E59F24]" />
-                          Ke Timeline
-                        </button>
-
-                        {/* Always-visible + button on corner */}
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleAdd();
-                          }}
-                          aria-label={`Tambahkan ${asset.name} ke timeline`}
-                          title="Tambahkan ke timeline"
-                          className="absolute bottom-1.5 right-1.5 z-10 w-6 h-6 rounded-md bg-[#E59F24] hover:bg-[#F0B03C] text-[#0C0D10] flex items-center justify-center shadow-md transition-colors cursor-pointer"
-                        >
-                          <Plus className="w-3.5 h-3.5 stroke-[2.75]" />
-                        </button>
-                      </div>
-
-                      <div className="p-1.5 flex items-center justify-between gap-1.5 text-[10px]">
-                        <div className="flex items-center gap-1 min-w-0">
-                          {asset.kind === 'video' && (
-                            <Film className="w-3 h-3 text-[#60A5FA] shrink-0" />
+                    return (
+                      <div
+                        key={asset.id}
+                        className="group bg-[#0F1115] border border-[#252A36] hover:border-[#3D4456] overflow-hidden flex flex-col transition-colors"
+                      >
+                        <div className="relative aspect-video bg-[#181B22] overflow-hidden">
+                          {asset.thumbnail ? (
+                            <img
+                              src={asset.thumbnail}
+                              alt={asset.name}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : asset.kind === 'video' ? (
+                            <video
+                              src={asset.src}
+                              muted
+                              playsInline
+                              preload="metadata"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-[#6E7688]">
+                              <AudioLines className="w-5 h-5" />
+                            </div>
                           )}
-                          <span className="truncate text-[#C9D0DE]">{asset.name}</span>
+
+                          {/* Hover quick-add overlay */}
+                          <button
+                            type="button"
+                            onClick={handleAdd}
+                            className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 flex items-center justify-center gap-1 text-[11px] font-medium text-white transition-opacity"
+                          >
+                            <Plus className="w-3.5 h-3.5 text-[#E59F24]" />
+                            Ke Timeline
+                          </button>
+
+                          {/* Always-visible + button on corner */}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleAdd();
+                            }}
+                            aria-label={`Tambahkan ${asset.name} ke timeline`}
+                            title="Tambahkan ke timeline"
+                            className="absolute bottom-1.5 right-1.5 z-10 w-6 h-6 rounded-md bg-[#E59F24] hover:bg-[#F0B03C] text-[#0C0D10] flex items-center justify-center shadow-md transition-colors cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5 stroke-[2.75]" />
+                          </button>
                         </div>
-                        <span className="font-mono tabular-nums text-[#7C8496] shrink-0">
-                          {asset.duration.toFixed(1)}s
-                        </span>
+
+                        <div className="p-1.5 flex items-center justify-between gap-1.5 text-[10px]">
+                          <div className="flex items-center gap-1 min-w-0">
+                            {asset.kind === 'video' && (
+                              <Film className="w-3 h-3 text-[#60A5FA] shrink-0" />
+                            )}
+                            <span className="truncate text-[#C9D0DE]">{asset.name}</span>
+                          </div>
+                          <span className="font-mono tabular-nums text-[#7C8496] shrink-0">
+                            {asset.duration.toFixed(1)}s
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
+                    );
+                  })}
+                </div>
+              )}
             </>
           )}
 

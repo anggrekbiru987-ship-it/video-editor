@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -20,6 +20,7 @@ import {
   computeHistogram,
   type HistogramData,
   type MediaCache,
+  pauseAllCachedVideos,
   renderFrame,
 } from '../editor/renderer';
 
@@ -75,8 +76,23 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
   const [splitPos, setSplitPos] = useState(0.5);
   const [isDraggingSplit, setIsDraggingSplit] = useState(false);
   const [histogram, setHistogram] = useState<HistogramData | null>(null);
+  const [mediaTick, setMediaTick] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
   const lastScopeAt = useRef(0);
+  const isPlayingRef = useRef(isPlaying);
+
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+    if (!isPlaying) {
+      pauseAllCachedVideos(mediaCache);
+    }
+  }, [isPlaying, mediaCache]);
+
+  const handleMediaReady = useCallback(() => {
+    if (!isPlayingRef.current) {
+      setMediaTick((t) => (t + 1) % 10000);
+    }
+  }, []);
 
   const dims = getPreviewDimensions(project.aspectRatio);
 
@@ -95,6 +111,8 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
       compareSplit: compareMode ? splitPos : null,
       showGuides,
       isExport: false,
+      isPlaying,
+      onMediaReady: handleMediaReady,
     });
 
     if (showScope) {
@@ -104,7 +122,7 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
         setHistogram(computeHistogram(canvas));
       }
     }
-  }, [project, currentTime, dims.width, dims.height, mediaCache, compareMode, splitPos, showGuides, showScope, isPlaying, canvasRef]);
+  }, [project, currentTime, dims.width, dims.height, mediaCache, compareMode, splitPos, showGuides, showScope, isPlaying, canvasRef, mediaTick, handleMediaReady]);
 
   // Handle dragging the before/after split line
   useEffect(() => {

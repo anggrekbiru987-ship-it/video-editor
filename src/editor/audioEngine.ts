@@ -15,6 +15,7 @@ export class StudioAudioEngine {
   private bufferCache = new Map<string, AudioBuffer>();
   private activeNodes: ActiveSource[] = [];
   private streamDest: MediaStreamAudioDestinationNode | null = null;
+  private playbackToken = 0;
 
   private ensureContext(): AudioContext {
     if (!this.ctx) {
@@ -48,12 +49,14 @@ export class StudioAudioEngine {
   }
 
   private async loadBuffer(src: string): Promise<AudioBuffer | null> {
-    if (this.bufferCache.has(src)) return this.bufferCache.get(src)!;
+    const cached = this.bufferCache.get(src);
+    if (cached) return cached;
     try {
       const ctx = this.ensureContext();
       const resp = await fetch(src);
+      if (!resp.ok) return null;
       const ab = await resp.arrayBuffer();
-      const decoded = await ctx.decodeAudioData(ab);
+      const decoded = await ctx.decodeAudioData(ab.slice(0));
       this.bufferCache.set(src, decoded);
       return decoded;
     } catch {
@@ -62,6 +65,7 @@ export class StudioAudioEngine {
   }
 
   public stopAll() {
+    this.playbackToken += 1;
     for (const node of this.activeNodes) {
       try {
         node.stop();
@@ -80,6 +84,7 @@ export class StudioAudioEngine {
     this.stopAll();
     if (options?.exportLanguage === 'mute') return;
 
+    const token = this.playbackToken;
     const ctx = this.ensureContext();
     const outNode: AudioNode = options?.forExport
       ? (() => {
@@ -88,28 +93,55 @@ export class StudioAudioEngine {
         })()
       : this.masterGain!;
 
-    const now = ctx.currentTime;
+    const safeFrom = Math.max(0, Number.isFinite(fromTime) ? fromTime : 0);
     const assetMap = new Map(project.assets.map((a) => [a.id, a]));
     const trackMap = new Map(project.tracks.map((t) => [t.id, t]));
 
-    for (const clip of project.clips) {
+    // Collect eligible clips first
+    const eligible = project.clips.filter((clip) => {
       const track = trackMap.get(clip.trackId);
-      if (!track || track.muted || clip.muted || clip.volume <= 0.001) continue;
-      if (clip.kind === 'text' || clip.kind === 'image') continue;
-
-      // Filter multilingual audio track by active/export language
+      if (!track || track.muted || clip.muted || clip.volume <= 0.001) return false;
+      if (clip.kind === 'text' || clip.kind === 'image') return false;
       if (track.type === 'multilingual') {
-        const targetLang = options?.exportLanguage && options.exportLanguage !== 'all'
-          ? options.exportLanguage
-          : project.activeLanguage;
-        if (clip.language && clip.language !== targetLang) continue;
+        const targetLang =
+          options?.exportLanguage && options.exportLanguage !== 'all'
+            ? options.exportLanguage
+            : project.activeLanguage;
+        if (clip.language && clip.language !== targetLang) return false;
       }
-
       const clipEnd = clip.startTime + clip.duration;
-      if (clipEnd <= fromTime) continue;
+      return clipEnd > safeFrom && clip.duration > 0.02;
+    });
 
-      const delay = Math.max(0, clip.startTime - fromTime);
-      const offsetIntoClip = Math.max(0, fromTime - clip.startTime);
+    // Preload all needed AudioBuffers in parallel before capturing the audio clock
+    const uniqueSrcs = Array.from(
+      new Set(
+        eligible
+          .filter((c) => !c.ambientTone && c.assetId)
+          .map((c) => assetMap.get(c.assetId!))
+          .filter((a): a is NonNullable<typeof a> => Boolean(a && (a.kind === 'audio' || a.kind === 'video')))
+          .map((a) => a.src)
+      )
+    );
+
+    const decodedEntries = await Promise.all(
+      uniqueSrcs.map(async (src) => [src, await this.loadBuffer(src)] as const)
+    );
+
+    // Abort if another seek, stop, split, or play happened while decoding
+    if (token !== this.playbackToken) return;
+
+    const loadedBuffers = new Map<string, AudioBuffer>();
+    for (const [src, buf] of decodedEntries) {
+      if (buf) loadedBuffers.set(src, buf);
+    }
+
+    const now = ctx.currentTime;
+
+    for (const clip of eligible) {
+      const track = trackMap.get(clip.trackId)!;
+      const delay = Math.max(0, clip.startTime - safeFrom);
+      const offsetIntoClip = Math.max(0, safeFrom - clip.startTime);
       const remaining = clip.duration - offsetIntoClip;
       if (remaining <= 0.02) continue;
 
@@ -118,10 +150,16 @@ export class StudioAudioEngine {
       // Subtle warm ambient cinema chord bed for default demo clip
       if (clip.ambientTone) {
         const gain = ctx.createGain();
-        gain.gain.setValueAtTime(0.0001, now + delay);
-        gain.gain.exponentialRampToValueAtTime(Math.max(0.001, gainVal * 0.09), now + delay + 0.8);
-        gain.gain.setValueAtTime(Math.max(0.001, gainVal * 0.09), now + delay + Math.max(0.9, remaining - 1.2));
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + delay + remaining);
+        const peak = Math.max(0.001, gainVal * 0.09);
+        const startAt = now + delay;
+        const endAt = startAt + remaining;
+        const fadeInEnd = Math.min(endAt, startAt + Math.min(0.25, remaining * 0.25));
+        const fadeOutStart = Math.max(fadeInEnd, endAt - Math.min(0.4, remaining * 0.25));
+
+        gain.gain.setValueAtTime(0.0001, startAt);
+        gain.gain.exponentialRampToValueAtTime(peak, fadeInEnd);
+        gain.gain.setValueAtTime(peak, fadeOutStart);
+        gain.gain.exponentialRampToValueAtTime(0.0001, endAt);
 
         const filter = ctx.createBiquadFilter();
         filter.type = 'lowpass';
@@ -129,7 +167,6 @@ export class StudioAudioEngine {
         filter.connect(gain);
         gain.connect(outNode);
 
-        // Warm D minor 9 / cinematic drone
         const freqs = [146.83, 220.0, 261.63, 329.63];
         const oscs = freqs.map((f, idx) => {
           const osc = ctx.createOscillator();
@@ -137,8 +174,8 @@ export class StudioAudioEngine {
           osc.frequency.value = f;
           osc.detune.value = (idx - 1.5) * 4;
           osc.connect(filter);
-          osc.start(now + delay);
-          osc.stop(now + delay + remaining + 0.1);
+          osc.start(startAt);
+          osc.stop(endAt + 0.05);
           return osc;
         });
 
@@ -152,7 +189,12 @@ export class StudioAudioEngine {
                 // ignore
               }
             });
-            gain.disconnect();
+            try {
+              filter.disconnect();
+              gain.disconnect();
+            } catch {
+              // ignore
+            }
           },
         });
         continue;
@@ -160,26 +202,41 @@ export class StudioAudioEngine {
 
       const asset = clip.assetId ? assetMap.get(clip.assetId) : undefined;
       if (!asset) continue;
-      if (asset.kind !== 'audio' && asset.kind !== 'video') continue;
+      const buffer = loadedBuffers.get(asset.src);
+      if (!buffer || buffer.duration <= 0.02) continue;
 
-      const buffer = await this.loadBuffer(asset.src);
-      if (!buffer) continue;
+      const speed = Math.max(0.25, Math.min(4, clip.speed || 1));
+      const rawOffset = Math.max(0, clip.sourceOffset || 0) + offsetIntoClip * speed;
+      // If the split segment points past the actual audio file length, skip cleanly instead of erroring
+      if (rawOffset >= buffer.duration - 0.01) continue;
+
+      const maxSourceDur = buffer.duration - rawOffset;
+      const playSourceDur = Math.min(remaining * speed, maxSourceDur);
+      if (!Number.isFinite(playSourceDur) || playSourceDur <= 0.02) continue;
+
+      const playTimelineDur = playSourceDur / speed;
+      const startAt = now + delay;
+      const endAt = startAt + playTimelineDur;
 
       const srcNode = ctx.createBufferSource();
       srcNode.buffer = buffer;
-      srcNode.playbackRate.value = Math.max(0.25, Math.min(4, clip.speed));
+      srcNode.playbackRate.value = speed;
 
+      // Tiny 6ms anti-click envelope so split cuts sound completely seamless
       const gain = ctx.createGain();
-      gain.gain.value = gainVal;
+      const fade = Math.min(0.006, playTimelineDur * 0.25);
+      gain.gain.setValueAtTime(0.0001, startAt);
+      gain.gain.linearRampToValueAtTime(gainVal, startAt + fade);
+      if (endAt - fade > startAt + fade) {
+        gain.gain.setValueAtTime(gainVal, endAt - fade);
+      }
+      gain.gain.linearRampToValueAtTime(0.0001, endAt);
+
       srcNode.connect(gain);
       gain.connect(outNode);
 
-      const startOffset = Math.min(
-        Math.max(0, buffer.duration - 0.05),
-        clip.sourceOffset + offsetIntoClip * clip.speed
-      );
       try {
-        srcNode.start(now + delay, startOffset, remaining * clip.speed);
+        srcNode.start(startAt, rawOffset, playSourceDur);
         this.activeNodes.push({
           stop: () => {
             try {
@@ -192,7 +249,12 @@ export class StudioAudioEngine {
           },
         });
       } catch {
-        // ignore out of range buffer offset
+        try {
+          srcNode.disconnect();
+          gain.disconnect();
+        } catch {
+          // ignore
+        }
       }
     }
   }

@@ -599,11 +599,11 @@ export const INITIAL_CLIPS: TimelineClip[] = [
 ];
 
 export const INITIAL_PROJECT: ProjectState = {
-  name: 'Senja di Nusantara — Cut 01',
+  name: 'Proyek Baru',
   aspectRatio: '16:9',
   fps: 60,
   activeLanguage: 'id',
   tracks: INITIAL_TRACKS,
-  clips: INITIAL_CLIPS,
-  assets: SAMPLE_ASSETS,
+  clips: [],
+  assets: [],
 };

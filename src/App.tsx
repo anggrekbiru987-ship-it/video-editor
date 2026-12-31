@@ -37,8 +37,8 @@ export default function App() {
   const [historyPast, setHistoryPast] = useState<ProjectState[]>([]);
   const [historyFuture, setHistoryFuture] = useState<ProjectState[]>([]);
 
-  const [activeTab, setActiveTab] = useState<InspectorTab>('color');
-  const [selectedClipId, setSelectedClipId] = useState<string | null>('clip-v1-1');
+  const [activeTab, setActiveTab] = useState<InspectorTab>('media');
+  const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
@@ -388,30 +388,54 @@ export default function App() {
         return;
       }
 
+      const track = project.tracks.find((t) => t.id === target.trackId);
+      if (track?.locked) {
+        showToast('Trek terkunci — buka kunci terlebih dahulu');
+        return;
+      }
+
+      const splitAt = Number(currentTime.toFixed(2));
+      const clipEnd = target.startTime + target.duration;
+      const firstDur = Number((splitAt - target.startTime).toFixed(2));
+      const secondDur = Number((clipEnd - splitAt).toFixed(2));
+      if (firstDur < 0.08 || secondDur < 0.08) {
+        showToast('Posisi potong terlalu dekat dengan tepi klip');
+        return;
+      }
+
       commitHistory();
-      const firstDur = Number((currentTime - target.startTime).toFixed(2));
-      const secondDur = Number((target.duration - firstDur).toFixed(2));
+
+      // Slice audio waveform proportionally so both halves display accurate peaks
+      let firstWaveform = target.waveform;
+      let secondWaveform = target.waveform;
+      if (target.waveform && target.waveform.length >= 2) {
+        const ratio = Math.max(0.01, Math.min(0.99, firstDur / target.duration));
+        const splitIdx = Math.max(1, Math.min(target.waveform.length - 1, Math.round(target.waveform.length * ratio)));
+        firstWaveform = target.waveform.slice(0, splitIdx);
+        secondWaveform = target.waveform.slice(splitIdx);
+      }
 
       const second: TimelineClip = {
         ...target,
         id: uid('clip'),
         name: `${target.name} (2)`,
-        startTime: Number(currentTime.toFixed(2)),
+        startTime: splitAt,
         duration: secondDur,
         sourceOffset: Number((target.sourceOffset + firstDur * target.speed).toFixed(2)),
         transitionIn: 'none',
+        waveform: secondWaveform,
       };
 
       setProject((prev) => ({
         ...prev,
         clips: prev.clips.flatMap((c) =>
-          c.id === target.id ? [{ ...c, duration: firstDur }, second] : [c]
+          c.id === target.id ? [{ ...c, duration: firstDur, waveform: firstWaveform }, second] : [c]
         ),
       }));
       setSelectedClipId(second.id);
-      showToast(`Klip dipotong pada ${currentTime.toFixed(1)}s`);
+      showToast(`Klip dipotong pada ${splitAt.toFixed(1)}s`);
     },
-    [project.clips, selectedClipId, currentTime, commitHistory, showToast]
+    [project.clips, project.tracks, selectedClipId, currentTime, commitHistory, showToast]
   );
 
   // Merge selected clip with next clip on same track
@@ -419,6 +443,11 @@ export default function App() {
     if (!selectedClipId) return;
     const clip = project.clips.find((c) => c.id === selectedClipId);
     if (!clip) return;
+    const track = project.tracks.find((t) => t.id === clip.trackId);
+    if (track?.locked) {
+      showToast('Trek terkunci — buka kunci terlebih dahulu');
+      return;
+    }
     const sameTrack = project.clips
       .filter((c) => c.trackId === clip.trackId)
       .sort((a, b) => a.startTime - b.startTime);
@@ -429,15 +458,19 @@ export default function App() {
     commitHistory();
     const mergedEnd = Math.max(clip.startTime + clip.duration, nextClip.startTime + nextClip.duration);
     const mergedDur = Number((mergedEnd - clip.startTime).toFixed(2));
+    const mergedWaveform =
+      clip.waveform && nextClip.waveform && clip.assetId === nextClip.assetId
+        ? [...clip.waveform, ...nextClip.waveform]
+        : clip.waveform;
 
     setProject((prev) => ({
       ...prev,
       clips: prev.clips
         .filter((c) => c.id !== nextClip.id)
-        .map((c) => (c.id === clip.id ? { ...c, duration: mergedDur } : c)),
+        .map((c) => (c.id === clip.id ? { ...c, duration: mergedDur, waveform: mergedWaveform } : c)),
     }));
     showToast(`Klip digabung menjadi ${mergedDur.toFixed(1)}s`);
-  }, [project.clips, selectedClipId, commitHistory, showToast]);
+  }, [project.clips, project.tracks, selectedClipId, commitHistory, showToast]);
 
   const handleDuplicate = useCallback(
     (targetClipId?: string) => {
@@ -582,9 +615,29 @@ export default function App() {
     <div className="h-screen w-screen flex flex-col bg-[#0C0D10] text-[#E6E8EE] overflow-hidden">
       {/* Top Bar — Strict 3-zone contract */}
       <header className="shrink-0 h-14 px-6 bg-[#111318] border-b border-[#232732] flex items-center justify-between gap-8">
-        {/* Zone 1: Single-line Brand Wordmark */}
-        <div className="text-[16px] font-bold tracking-tight text-white whitespace-nowrap shrink-0">
-          Kinemara Studio
+        {/* Zone 1: Brand Logo, Wordmark & Editable Video Title */}
+        <div className="flex items-center gap-3 min-w-0 shrink">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <img
+              src="/app-icon.png"
+              alt="Logo Kinemara Studio"
+              className="w-8 h-8 rounded-md object-cover border border-[#E59F24]/50 shrink-0"
+            />
+            <span className="text-[16px] font-bold tracking-tight text-white whitespace-nowrap">
+              Kinemara Studio
+            </span>
+          </div>
+          <span className="hidden sm:block w-px h-5 bg-[#272B36] shrink-0" aria-hidden="true" />
+          <input
+            type="text"
+            value={project.name}
+            maxLength={100}
+            onChange={(e) => setProject((prev) => ({ ...prev, name: e.target.value }))}
+            aria-label="Judul proyek atau video"
+            title="Judul proyek / video (otomatis digunakan saat export & upload YouTube)"
+            placeholder="Judul video..."
+            className="hidden sm:block w-36 lg:w-52 px-2 py-1 text-[13px] font-medium text-[#E6E8EE] placeholder-[#6B7385] bg-transparent hover:bg-[#191C24] focus:bg-[#0C0D10] border border-transparent hover:border-[#2C3140] focus:border-[#E59F24] rounded outline-none truncate transition-colors"
+          />
         </div>
 
         {/* Zone 2: Clean single-line navigation links */}
@@ -721,6 +774,8 @@ export default function App() {
         project={project}
         totalDuration={totalDuration}
         mediaCache={mediaCacheRef.current}
+        onRenameProject={(name) => setProject((prev) => ({ ...prev, name }))}
+        onToast={showToast}
       />
 
       {/* Subtle Action Toast */}
