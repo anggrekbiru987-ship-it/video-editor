@@ -1,5 +1,6 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeftToLine,
   Copy,
   Eye,
   EyeOff,
@@ -35,9 +36,13 @@ interface TimelineProps {
   onZoomChange: (zoom: number) => void;
   onToggleSnap: () => void;
   onSplit: () => void;
+  onSplitClip: (clipId: string) => void;
   onMerge: () => void;
   onDuplicate: () => void;
+  onDuplicateClip: (clipId: string) => void;
   onDelete: () => void;
+  onDeleteClip: (clipId: string) => void;
+  onRippleDeleteClip: (clipId: string) => void;
   onUndo: () => void;
   onRedo: () => void;
   onUpdateTrack: (trackId: string, patch: Partial<Track>) => void;
@@ -62,9 +67,13 @@ export const Timeline: React.FC<TimelineProps> = ({
   onZoomChange,
   onToggleSnap,
   onSplit,
+  onSplitClip,
   onMerge,
   onDuplicate,
+  onDuplicateClip,
   onDelete,
+  onDeleteClip,
+  onRippleDeleteClip,
   onUndo,
   onRedo,
   onUpdateTrack,
@@ -73,6 +82,11 @@ export const Timeline: React.FC<TimelineProps> = ({
   onCommitHistory,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    clipId: string;
+    x: number;
+    y: number;
+  } | null>(null);
   const [dragState, setDragState] = useState<{
     clipId: string;
     mode: 'move' | 'trim-left' | 'trim-right';
@@ -81,6 +95,22 @@ export const Timeline: React.FC<TimelineProps> = ({
     origDuration: number;
     origOffset: number;
   } | null>(null);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    window.addEventListener('pointerdown', close);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', close);
+    return () => {
+      window.removeEventListener('pointerdown', close);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', close);
+    };
+  }, [contextMenu]);
 
   const assetMap = useMemo(
     () => new Map(project.assets.map((a) => [a.id, a])),
@@ -133,9 +163,11 @@ export const Timeline: React.FC<TimelineProps> = ({
     clip: TimelineClip,
     mode: 'move' | 'trim-left' | 'trim-right'
   ) => {
+    if (e.button !== 0) return;
     const track = project.tracks.find((t) => t.id === clip.trackId);
     if (track?.locked) return;
     e.stopPropagation();
+    setContextMenu(null);
     onSelectClip(clip.id);
     onCommitHistory();
 
@@ -420,7 +452,13 @@ export const Timeline: React.FC<TimelineProps> = ({
         </div>
 
         {/* Scrollable Lanes & Ruler */}
-        <div ref={scrollRef} className="flex-1 min-w-0 overflow-auto relative bg-[#0D0F13]">
+        <div
+          ref={scrollRef}
+          onScroll={() => {
+            if (contextMenu) setContextMenu(null);
+          }}
+          className="flex-1 min-w-0 overflow-auto relative bg-[#0D0F13]"
+        >
           <div style={{ width: timelineWidth }} className="relative min-h-full flex flex-col">
             {/* Time Ruler */}
             <div
@@ -485,8 +523,19 @@ export const Timeline: React.FC<TimelineProps> = ({
                               : `${track.color}22`,
                           }}
                           onPointerDown={(e) => startClipDrag(e, clip, 'move')}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            onSelectClip(clip.id);
+                            const menuW = 224;
+                            const menuH = 220;
+                            const x = Math.min(window.innerWidth - menuW - 8, e.clientX);
+                            const y = Math.min(window.innerHeight - menuH - 8, e.clientY);
+                            setContextMenu({ clipId: clip.id, x: Math.max(8, x), y: Math.max(8, y) });
+                          }}
                           onClick={(e) => {
                             e.stopPropagation();
+                            setContextMenu(null);
                             onSelectClip(clip.id);
                           }}
                           className={`group absolute border rounded-[4px] overflow-hidden cursor-grab active:cursor-grabbing transition-shadow ${
@@ -581,6 +630,120 @@ export const Timeline: React.FC<TimelineProps> = ({
           </div>
         </div>
       </div>
+      {/* Right-click Clip Context Menu */}
+      {contextMenu && (() => {
+        const clip = project.clips.find((c) => c.id === contextMenu.clipId);
+        if (!clip) return null;
+        const track = project.tracks.find((t) => t.id === clip.trackId);
+        const locked = Boolean(track?.locked);
+        const canSplitHere =
+          currentTime > clip.startTime + 0.15 && currentTime < clip.startTime + clip.duration - 0.15;
+        const hasAudio = clip.kind === 'video' || clip.kind === 'audio';
+
+        return (
+          <div
+            role="menu"
+            style={{ left: contextMenu.x, top: contextMenu.y }}
+            onPointerDown={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.preventDefault()}
+            className="fixed z-50 w-56 bg-[#181B22] border border-[#303646] shadow-2xl py-1.5 text-xs text-[#E6E8EE]"
+          >
+            <div className="px-3 py-1.5 border-b border-[#252A36] mb-1">
+              <div className="font-medium text-white truncate">{clip.name}</div>
+              <div className="text-[10px] text-[#8A92A3] truncate">
+                {track?.shortLabel ?? ''} · {clip.duration.toFixed(1)}s
+              </div>
+            </div>
+
+            {locked ? (
+              <div className="px-3 py-2 text-[11px] text-amber-300">
+                Trek terkunci. Buka kunci trek untuk mengedit atau menghapus klip.
+              </div>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!canSplitHere}
+                  onClick={() => {
+                    onSplitClip(clip.id);
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center gap-2.5 text-left hover:bg-[#242936] disabled:opacity-35 disabled:pointer-events-none transition-colors"
+                >
+                  <Scissors className="w-3.5 h-3.5 text-[#E59F24]" />
+                  <span>Potong di Playhead</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onDuplicateClip(clip.id);
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center gap-2.5 text-left hover:bg-[#242936] transition-colors"
+                >
+                  <Copy className="w-3.5 h-3.5 text-[#9BA3B4]" />
+                  <span>Duplikat Klip</span>
+                </button>
+
+                {hasAudio && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onUpdateClip(clip.id, { muted: !clip.muted }, true);
+                      setContextMenu(null);
+                    }}
+                    className="w-full px-3 py-1.5 flex items-center gap-2.5 text-left hover:bg-[#242936] transition-colors"
+                  >
+                    {clip.muted ? (
+                      <>
+                        <Volume2 className="w-3.5 h-3.5 text-[#9BA3B4]" />
+                        <span>Nyalakan Audio Klip</span>
+                      </>
+                    ) : (
+                      <>
+                        <VolumeX className="w-3.5 h-3.5 text-[#9BA3B4]" />
+                        <span>Bisukan Audio Klip</span>
+                      </>
+                    )}
+                  </button>
+                )}
+
+                <div className="my-1 border-t border-[#252A36]" />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onRippleDeleteClip(clip.id);
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center gap-2.5 text-left hover:bg-[#242936] text-[#E6E8EE] transition-colors"
+                >
+                  <ArrowLeftToLine className="w-3.5 h-3.5 text-[#E59F24]" />
+                  <span>Hapus & Tutup Celah</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onDeleteClip(clip.id);
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center gap-2.5 text-left text-red-400 hover:bg-red-500/15 hover:text-red-300 transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Hapus Klip</span>
+                </button>
+              </>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 };

@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AudioLines,
+  Film,
   FolderPlus,
   Globe,
   Layers,
   Loader2,
   Mic,
+  Music2,
   Plus,
   RotateCcw,
   Shield,
@@ -14,6 +16,7 @@ import {
   Type,
   Upload,
   Wand2,
+  X,
 } from 'lucide-react';
 import type {
   AiColorResponse,
@@ -42,7 +45,11 @@ interface InspectorPanelProps {
   previewCanvasRef: React.RefObject<HTMLCanvasElement | null>;
   compareMode: boolean;
   onToggleCompare: () => void;
-  onAddAsset: (asset: MediaAsset, addToTimeline?: boolean, targetTrackType?: 'video' | 'overlay' | 'audio') => void;
+  onAddAsset: (
+    asset: MediaAsset,
+    addToTimeline?: boolean,
+    targetTrackType?: 'video' | 'overlay' | 'audio' | 'multilingual' | 'voiceover'
+  ) => void;
   onAddClipFromAsset: (asset: MediaAsset, trackType?: 'video' | 'overlay' | 'audio') => void;
   onAddTextClip: () => void;
   onUpdateClip: (clipId: string, patch: Partial<TimelineClip>, recordHistory?: boolean) => void;
@@ -128,6 +135,17 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onToast,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const audioFileInputRef = useRef<HTMLInputElement>(null);
+
+  // Small Upload Audio Popup state
+  const [audioPopupOpen, setAudioPopupOpen] = useState(false);
+  const [pendingAudioFile, setPendingAudioFile] = useState<File | null>(null);
+  const [audioNameInput, setAudioNameInput] = useState('');
+  const [audioTargetTrack, setAudioTargetTrack] = useState<'audio' | 'multilingual' | 'voiceover'>('audio');
+  const [audioLang, setAudioLang] = useState<LanguageCode>(project.activeLanguage);
+  const [audioAddToTimeline, setAudioAddToTimeline] = useState(true);
+  const [audioUploading, setAudioUploading] = useState(false);
+  const [audioUploadError, setAudioUploadError] = useState('');
 
   // AI Color Grade state
   const [aiMood, setAiMood] = useState('auto');
@@ -156,7 +174,74 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
   useEffect(() => {
     setTtsLang(project.activeLanguage);
+    setAudioLang(project.activeLanguage);
   }, [project.activeLanguage]);
+
+  useEffect(() => {
+    if (!audioPopupOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAudioPopupOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [audioPopupOpen]);
+
+  const handleOpenAudioPopup = () => {
+    setPendingAudioFile(null);
+    setAudioNameInput('');
+    setAudioUploadError('');
+    setAudioTargetTrack('audio');
+    setAudioAddToTimeline(true);
+    setAudioPopupOpen(true);
+  };
+
+  const handlePickAudioFile = (file: File | null) => {
+    if (!file) return;
+    if (!file.type.startsWith('audio/')) {
+      setAudioUploadError('Pilih file audio yang valid (MP3, WAV, M4A, OGG, FLAC).');
+      return;
+    }
+    setAudioUploadError('');
+    setPendingAudioFile(file);
+    setAudioNameInput(file.name.replace(/\.[^.]+$/, ''));
+  };
+
+  const handleConfirmAudioUpload = async () => {
+    if (!pendingAudioFile) {
+      setAudioUploadError('Silakan pilih file audio terlebih dahulu.');
+      return;
+    }
+    setAudioUploadError('');
+    setAudioUploading(true);
+    try {
+      const probed = await probeMediaFile(pendingAudioFile);
+      const waveform = await extractAudioWaveform(probed.url, 80);
+      const cleanName = audioNameInput.trim() || pendingAudioFile.name.replace(/\.[^.]+$/, '');
+      const asset: MediaAsset = {
+        id: uid('audio'),
+        name: cleanName,
+        kind: 'audio',
+        src: probed.url,
+        duration: Math.max(0.5, probed.duration),
+        language: audioTargetTrack === 'multilingual' ? audioLang : undefined,
+        waveform,
+      };
+      onAddAsset(asset, audioAddToTimeline, audioTargetTrack);
+      if (audioTargetTrack === 'multilingual') {
+        onLanguageChange(audioLang);
+      }
+      if (!audioAddToTimeline) {
+        onToast(`Audio "${cleanName}" ditambahkan ke pustaka media`);
+      }
+      setAudioPopupOpen(false);
+      setPendingAudioFile(null);
+      setAudioNameInput('');
+    } catch {
+      setAudioUploadError('Gagal membaca file audio. Coba format MP3 atau WAV.');
+    } finally {
+      setAudioUploading(false);
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -461,64 +546,105 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   onChange={handleFileUpload}
                   className="hidden"
                 />
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="w-full flex items-center justify-center gap-2 py-2.5 px-3 bg-[#1D212A] hover:bg-[#262B38] border border-dashed border-[#3B4254] text-xs font-medium text-white transition-colors"
-                >
-                  <Upload className="w-3.5 h-3.5 text-[#E59F24]" />
-                  Impor Video, Gambar, atau Audio
-                </button>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-2.5 bg-[#1D212A] hover:bg-[#262B38] border border-dashed border-[#3B4254] text-xs font-medium text-white transition-colors whitespace-nowrap"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-[#E59F24] shrink-0" />
+                    Impor Media
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenAudioPopup}
+                    className="flex items-center justify-center gap-1.5 py-2.5 px-3 bg-[#1A1D26] hover:bg-[#252A38] border border-[#32384A] text-xs font-medium text-[#D8DCE6] hover:text-white transition-colors whitespace-nowrap shrink-0"
+                    title="Buka popup upload audio"
+                  >
+                    <Music2 className="w-3.5 h-3.5 text-[#A78BFA] shrink-0" />
+                    Upload Audio
+                  </button>
+                </div>
                 <p className="text-[11px] text-[#7D8597]">
                   Mendukung MP4, WebM, MOV, JPG, PNG, MP3, WAV.
                 </p>
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">
-                {project.assets.map((asset) => (
-                  <div
-                    key={asset.id}
-                    className="group bg-[#0F1115] border border-[#252A36] overflow-hidden flex flex-col"
-                  >
-                    <div className="relative aspect-video bg-[#181B22] overflow-hidden">
-                      {asset.thumbnail ? (
-                        <img
-                          src={asset.thumbnail}
-                          alt={asset.name}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center text-[#6E7688]">
-                          <AudioLines className="w-5 h-5" />
+                {project.assets.map((asset) => {
+                  const targetTrack = asset.isChromaSample
+                    ? 'overlay'
+                    : asset.kind === 'audio'
+                    ? 'audio'
+                    : 'video';
+                  const handleAdd = () => onAddClipFromAsset(asset, targetTrack);
+
+                  return (
+                    <div
+                      key={asset.id}
+                      className="group bg-[#0F1115] border border-[#252A36] hover:border-[#3D4456] overflow-hidden flex flex-col transition-colors"
+                    >
+                      <div className="relative aspect-video bg-[#181B22] overflow-hidden">
+                        {asset.thumbnail ? (
+                          <img
+                            src={asset.thumbnail}
+                            alt={asset.name}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : asset.kind === 'video' ? (
+                          <video
+                            src={asset.src}
+                            muted
+                            playsInline
+                            preload="metadata"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-[#6E7688]">
+                            <AudioLines className="w-5 h-5" />
+                          </div>
+                        )}
+
+                        {/* Hover quick-add overlay */}
+                        <button
+                          type="button"
+                          onClick={handleAdd}
+                          className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 flex items-center justify-center gap-1 text-[11px] font-medium text-white transition-opacity"
+                        >
+                          <Plus className="w-3.5 h-3.5 text-[#E59F24]" />
+                          Ke Timeline
+                        </button>
+
+                        {/* Always-visible + button on corner */}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleAdd();
+                          }}
+                          aria-label={`Tambahkan ${asset.name} ke timeline`}
+                          title="Tambahkan ke timeline"
+                          className="absolute bottom-1.5 right-1.5 z-10 w-6 h-6 rounded-md bg-[#E59F24] hover:bg-[#F0B03C] text-[#0C0D10] flex items-center justify-center shadow-md transition-colors cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5 stroke-[2.75]" />
+                        </button>
+                      </div>
+
+                      <div className="p-1.5 flex items-center justify-between gap-1.5 text-[10px]">
+                        <div className="flex items-center gap-1 min-w-0">
+                          {asset.kind === 'video' && (
+                            <Film className="w-3 h-3 text-[#60A5FA] shrink-0" />
+                          )}
+                          <span className="truncate text-[#C9D0DE]">{asset.name}</span>
                         </div>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onAddClipFromAsset(
-                            asset,
-                            asset.isChromaSample
-                              ? 'overlay'
-                              : asset.kind === 'audio'
-                              ? 'audio'
-                              : 'video'
-                          )
-                        }
-                        className="absolute inset-0 bg-black/55 opacity-0 group-hover:opacity-100 flex items-center justify-center gap-1 text-[11px] font-medium text-white transition-opacity"
-                      >
-                        <Plus className="w-3.5 h-3.5 text-[#E59F24]" />
-                        Ke Timeline
-                      </button>
+                        <span className="font-mono tabular-nums text-[#7C8496] shrink-0">
+                          {asset.duration.toFixed(1)}s
+                        </span>
+                      </div>
                     </div>
-                    <div className="p-1.5 flex items-center justify-between gap-1 text-[10px]">
-                      <span className="truncate text-[#C9D0DE]">{asset.name}</span>
-                      <span className="font-mono tabular-nums text-[#7C8496] shrink-0">
-                        {asset.duration.toFixed(1)}s
-                      </span>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </>
           )}
@@ -1413,6 +1539,171 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           )}
         </div>
       </div>
+      {/* Compact Upload Audio Popup */}
+      {audioPopupOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-[2px] p-4"
+          onPointerDown={() => setAudioPopupOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="upload-audio-title"
+            onPointerDown={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-[#14161B] border border-[#2C3140] shadow-2xl overflow-hidden"
+          >
+            {/* Header */}
+            <div className="flex items-center justify-between px-4 py-3 border-b border-[#232732]">
+              <div className="flex items-center gap-2">
+                <Music2 className="w-4 h-4 text-[#A78BFA]" />
+                <h2 id="upload-audio-title" className="text-sm font-semibold text-white">
+                  Upload Audio
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAudioPopupOpen(false)}
+                aria-label="Tutup popup upload audio"
+                className="p-1 text-[#8A92A3] hover:text-white hover:bg-[#222630] rounded transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="p-4 space-y-3.5">
+              <input
+                ref={audioFileInputRef}
+                type="file"
+                accept="audio/*"
+                className="hidden"
+                onChange={(e) => {
+                  handlePickAudioFile(e.target.files?.[0] ?? null);
+                  e.target.value = '';
+                }}
+              />
+
+              <button
+                type="button"
+                onClick={() => audioFileInputRef.current?.click()}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  handlePickAudioFile(e.dataTransfer.files?.[0] ?? null);
+                }}
+                className="w-full py-4 px-3 bg-[#0E1014] hover:bg-[#191C24] border border-dashed border-[#383F52] flex flex-col items-center justify-center gap-1.5 text-center transition-colors"
+              >
+                <AudioLines className="w-5 h-5 text-[#A78BFA]" />
+                {pendingAudioFile ? (
+                  <>
+                    <span className="text-xs font-medium text-white truncate max-w-full px-2">
+                      {pendingAudioFile.name}
+                    </span>
+                    <span className="text-[10px] font-mono tabular-nums text-[#8A92A3]">
+                      {(pendingAudioFile.size / (1024 * 1024)).toFixed(2)} MB · Klik untuk ganti
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-xs font-medium text-[#D8DCE6]">
+                      Pilih atau seret file audio ke sini
+                    </span>
+                    <span className="text-[10px] text-[#7D8597]">
+                      MP3, WAV, M4A, OGG, AAC, FLAC
+                    </span>
+                  </>
+                )}
+              </button>
+
+              <div>
+                <label className="block text-[11px] text-[#9BA3B4] mb-1">Nama Audio</label>
+                <input
+                  type="text"
+                  value={audioNameInput}
+                  onChange={(e) => setAudioNameInput(e.target.value)}
+                  placeholder="Contoh: Backsound Sinematik"
+                  className="w-full bg-[#0E1014] border border-[#2B303E] text-xs text-white px-2.5 py-2 outline-none focus:border-[#E59F24] placeholder:text-[#5F6677]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-[#9BA3B4] mb-1">Trek Tujuan</label>
+                <select
+                  value={audioTargetTrack}
+                  onChange={(e) =>
+                    setAudioTargetTrack(e.target.value as 'audio' | 'multilingual' | 'voiceover')
+                  }
+                  className="w-full bg-[#0E1014] border border-[#2B303E] text-xs text-white px-2.5 py-2 outline-none focus:border-[#E59F24]"
+                >
+                  <option value="audio">A1 · Musik Sinematik</option>
+                  <option value="multilingual">A2 · Audio Multibahasa</option>
+                  <option value="voiceover">A3 · Voiceover Langsung</option>
+                </select>
+              </div>
+
+              {audioTargetTrack === 'multilingual' && (
+                <div>
+                  <label className="block text-[11px] text-[#9BA3B4] mb-1">Bahasa Trek</label>
+                  <select
+                    value={audioLang}
+                    onChange={(e) => setAudioLang(e.target.value as LanguageCode)}
+                    className="w-full bg-[#0E1014] border border-[#2B303E] text-xs text-white px-2.5 py-2 outline-none focus:border-[#E59F24]"
+                  >
+                    {LANGUAGES.map((l) => (
+                      <option key={l.code} value={l.code}>
+                        {l.name} ({l.native})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <label className="flex items-center justify-between text-xs text-[#C8CFDE] cursor-pointer pt-0.5">
+                <span>Langsung masukkan ke timeline</span>
+                <input
+                  type="checkbox"
+                  checked={audioAddToTimeline}
+                  onChange={(e) => setAudioAddToTimeline(e.target.checked)}
+                  className="accent-[#E59F24]"
+                />
+              </label>
+
+              {audioUploadError && (
+                <p className="text-[11px] text-red-400">{audioUploadError}</p>
+              )}
+            </div>
+
+            {/* Footer */}
+            <div className="flex items-center justify-end gap-2 px-4 py-3 bg-[#101216] border-t border-[#232732]">
+              <button
+                type="button"
+                onClick={() => setAudioPopupOpen(false)}
+                className="px-3 py-1.5 text-xs font-medium text-[#A2AAB8] hover:text-white hover:bg-[#1E222B] transition-colors"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={audioUploading || !pendingAudioFile}
+                onClick={handleConfirmAudioUpload}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold bg-[#E59F24] hover:bg-[#F0B03C] disabled:opacity-45 text-[#0C0D10] transition-colors"
+              >
+                {audioUploading ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Memproses...
+                  </>
+                ) : (
+                  <>
+                    <Plus className="w-3.5 h-3.5" />
+                    Tambahkan Audio
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </aside>
   );
 };

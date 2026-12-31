@@ -251,7 +251,11 @@ export default function App() {
   );
 
   const handleAddAsset = useCallback(
-    (asset: MediaAsset, addToTimeline = false, targetTrackType: 'video' | 'overlay' | 'audio' = 'video') => {
+    (
+      asset: MediaAsset,
+      addToTimeline = false,
+      targetTrackType: 'video' | 'overlay' | 'audio' | 'multilingual' | 'voiceover' = 'video'
+    ) => {
       setProject((prev) => ({ ...prev, assets: [asset, ...prev.assets] }));
       if (addToTimeline) {
         const track =
@@ -274,6 +278,7 @@ export default function App() {
           speed: 1,
           volume: asset.kind === 'audio' ? 0.9 : 1,
           opacity: 1,
+          language: asset.language,
           transitionIn: targetTrackType === 'video' ? 'dissolve' : 'none',
           transitionDuration: 0.6,
           colorGrade: { ...DEFAULT_GRADE },
@@ -283,7 +288,7 @@ export default function App() {
         };
         setProject((prev) => ({ ...prev, clips: [...prev.clips, clip] }));
         setSelectedClipId(clip.id);
-        showToast(`Media "${clip.name}" diimpor & ditambahkan ke timeline`);
+        showToast(`"${clip.name}" ditambahkan ke trek ${track.shortLabel}`);
       }
     },
     [project.tracks, project.clips, currentTime, showToast]
@@ -362,48 +367,52 @@ export default function App() {
   }, [commitHistory, project.tracks, currentTime, showToast]);
 
   // Split clip at playhead
-  const handleSplit = useCallback(() => {
-    const target =
-      project.clips.find(
-        (c) =>
-          c.id === selectedClipId &&
-          currentTime > c.startTime + 0.15 &&
-          currentTime < c.startTime + c.duration - 0.15
-      ) ??
-      project.clips.find(
-        (c) =>
-          currentTime > c.startTime + 0.15 &&
-          currentTime < c.startTime + c.duration - 0.15
-      );
+  const handleSplit = useCallback(
+    (targetClipId?: string) => {
+      const preferredId = targetClipId ?? selectedClipId;
+      const target =
+        project.clips.find(
+          (c) =>
+            c.id === preferredId &&
+            currentTime > c.startTime + 0.15 &&
+            currentTime < c.startTime + c.duration - 0.15
+        ) ??
+        project.clips.find(
+          (c) =>
+            currentTime > c.startTime + 0.15 &&
+            currentTime < c.startTime + c.duration - 0.15
+        );
 
-    if (!target) {
-      showToast('Pindahkan playhead ke tengah klip untuk memotong');
-      return;
-    }
+      if (!target) {
+        showToast('Pindahkan playhead ke tengah klip untuk memotong');
+        return;
+      }
 
-    commitHistory();
-    const firstDur = Number((currentTime - target.startTime).toFixed(2));
-    const secondDur = Number((target.duration - firstDur).toFixed(2));
+      commitHistory();
+      const firstDur = Number((currentTime - target.startTime).toFixed(2));
+      const secondDur = Number((target.duration - firstDur).toFixed(2));
 
-    const second: TimelineClip = {
-      ...target,
-      id: uid('clip'),
-      name: `${target.name} (2)`,
-      startTime: Number(currentTime.toFixed(2)),
-      duration: secondDur,
-      sourceOffset: Number((target.sourceOffset + firstDur * target.speed).toFixed(2)),
-      transitionIn: 'none',
-    };
+      const second: TimelineClip = {
+        ...target,
+        id: uid('clip'),
+        name: `${target.name} (2)`,
+        startTime: Number(currentTime.toFixed(2)),
+        duration: secondDur,
+        sourceOffset: Number((target.sourceOffset + firstDur * target.speed).toFixed(2)),
+        transitionIn: 'none',
+      };
 
-    setProject((prev) => ({
-      ...prev,
-      clips: prev.clips.flatMap((c) =>
-        c.id === target.id ? [{ ...c, duration: firstDur }, second] : [c]
-      ),
-    }));
-    setSelectedClipId(second.id);
-    showToast(`Klip dipotong pada ${currentTime.toFixed(1)}s`);
-  }, [project.clips, selectedClipId, currentTime, commitHistory, showToast]);
+      setProject((prev) => ({
+        ...prev,
+        clips: prev.clips.flatMap((c) =>
+          c.id === target.id ? [{ ...c, duration: firstDur }, second] : [c]
+        ),
+      }));
+      setSelectedClipId(second.id);
+      showToast(`Klip dipotong pada ${currentTime.toFixed(1)}s`);
+    },
+    [project.clips, selectedClipId, currentTime, commitHistory, showToast]
+  );
 
   // Merge selected clip with next clip on same track
   const handleMerge = useCallback(() => {
@@ -430,30 +439,78 @@ export default function App() {
     showToast(`Klip digabung menjadi ${mergedDur.toFixed(1)}s`);
   }, [project.clips, selectedClipId, commitHistory, showToast]);
 
-  const handleDuplicate = useCallback(() => {
-    if (!selectedClip) return;
-    commitHistory();
-    const copy: TimelineClip = {
-      ...selectedClip,
-      id: uid('clip'),
-      name: `${selectedClip.name} (Salinan)`,
-      startTime: Number((selectedClip.startTime + selectedClip.duration + 0.1).toFixed(2)),
-    };
-    setProject((prev) => ({ ...prev, clips: [...prev.clips, copy] }));
-    setSelectedClipId(copy.id);
-    showToast('Klip diduplikat');
-  }, [selectedClip, commitHistory, showToast]);
+  const handleDuplicate = useCallback(
+    (targetClipId?: string) => {
+      const id = targetClipId ?? selectedClipId;
+      const source = project.clips.find((c) => c.id === id);
+      if (!source) return;
+      commitHistory();
+      const copy: TimelineClip = {
+        ...source,
+        id: uid('clip'),
+        name: `${source.name} (Salinan)`,
+        startTime: Number((source.startTime + source.duration + 0.1).toFixed(2)),
+      };
+      setProject((prev) => ({ ...prev, clips: [...prev.clips, copy] }));
+      setSelectedClipId(copy.id);
+      showToast('Klip diduplikat');
+    },
+    [project.clips, selectedClipId, commitHistory, showToast]
+  );
 
-  const handleDelete = useCallback(() => {
-    if (!selectedClipId) return;
-    commitHistory();
-    setProject((prev) => ({
-      ...prev,
-      clips: prev.clips.filter((c) => c.id !== selectedClipId),
-    }));
-    setSelectedClipId(null);
-    showToast('Klip dihapus dari timeline');
-  }, [selectedClipId, commitHistory, showToast]);
+  const handleDelete = useCallback(
+    (targetClipId?: string) => {
+      const id = targetClipId ?? selectedClipId;
+      if (!id) return;
+      const clip = project.clips.find((c) => c.id === id);
+      if (!clip) return;
+      const track = project.tracks.find((t) => t.id === clip.trackId);
+      if (track?.locked) {
+        showToast('Trek terkunci — buka kunci terlebih dahulu');
+        return;
+      }
+      commitHistory();
+      setProject((prev) => ({
+        ...prev,
+        clips: prev.clips.filter((c) => c.id !== id),
+      }));
+      if (selectedClipId === id) setSelectedClipId(null);
+      showToast(`"${clip.name}" dihapus dari timeline`);
+    },
+    [project.clips, project.tracks, selectedClipId, commitHistory, showToast]
+  );
+
+  const handleRippleDelete = useCallback(
+    (targetClipId: string) => {
+      const clip = project.clips.find((c) => c.id === targetClipId);
+      if (!clip) return;
+      const track = project.tracks.find((t) => t.id === clip.trackId);
+      if (track?.locked) {
+        showToast('Trek terkunci — buka kunci terlebih dahulu');
+        return;
+      }
+      commitHistory();
+      const removedStart = clip.startTime;
+      const removedDuration = clip.duration;
+      setProject((prev) => ({
+        ...prev,
+        clips: prev.clips
+          .filter((c) => c.id !== targetClipId)
+          .map((c) => {
+            if (c.trackId === clip.trackId && c.startTime > removedStart) {
+              return {
+                ...c,
+                startTime: Math.max(0, Number((c.startTime - removedDuration).toFixed(2))),
+              };
+            }
+            return c;
+          }),
+      }));
+      if (selectedClipId === targetClipId) setSelectedClipId(null);
+      showToast(`"${clip.name}" dihapus & celah ditutup`);
+    },
+    [project.clips, project.tracks, selectedClipId, commitHistory, showToast]
+  );
 
   const handleApplyTransitionToAll = useCallback(
     (transition: TransitionType, duration: number) => {
@@ -637,10 +694,14 @@ export default function App() {
           onSeek={handleSeek}
           onZoomChange={setZoom}
           onToggleSnap={() => setSnapEnabled((s) => !s)}
-          onSplit={handleSplit}
+          onSplit={() => handleSplit()}
+          onSplitClip={(id) => handleSplit(id)}
           onMerge={handleMerge}
-          onDuplicate={handleDuplicate}
-          onDelete={handleDelete}
+          onDuplicate={() => handleDuplicate()}
+          onDuplicateClip={(id) => handleDuplicate(id)}
+          onDelete={() => handleDelete()}
+          onDeleteClip={(id) => handleDelete(id)}
+          onRippleDeleteClip={handleRippleDelete}
           onUndo={handleUndo}
           onRedo={handleRedo}
           onUpdateTrack={handleUpdateTrack}
