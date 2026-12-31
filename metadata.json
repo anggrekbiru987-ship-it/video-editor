@@ -1,0 +1,6 @@
+{
+  "name": "Kinemara Studio",
+  "description": "Editor video profesional dengan timeline multi-layer, transisi 3D, chroma key, AI color grading, audio multibahasa, voiceover langsung, dan export hingga 4K 60fps tanpa tanda air.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

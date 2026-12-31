@@ -1,0 +1,586 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  Copy,
+  Eye,
+  EyeOff,
+  Lock,
+  Magnet,
+  Maximize2,
+  Merge,
+  Minus,
+  Plus,
+  Redo2,
+  Scissors,
+  Trash2,
+  Undo2,
+  Unlock,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import type { LanguageCode, ProjectState, TimelineClip, Track } from '../editor/types';
+import { LANGUAGES, TRANSITION_OPTIONS } from '../editor/presets';
+import { formatShortTime } from '../editor/utils';
+
+interface TimelineProps {
+  project: ProjectState;
+  currentTime: number;
+  totalDuration: number;
+  selectedClipId: string | null;
+  zoom: number; // pixels per second
+  snapEnabled: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+  onSelectClip: (clipId: string | null) => void;
+  onSeek: (time: number) => void;
+  onZoomChange: (zoom: number) => void;
+  onToggleSnap: () => void;
+  onSplit: () => void;
+  onMerge: () => void;
+  onDuplicate: () => void;
+  onDelete: () => void;
+  onUndo: () => void;
+  onRedo: () => void;
+  onUpdateTrack: (trackId: string, patch: Partial<Track>) => void;
+  onUpdateClip: (clipId: string, patch: Partial<TimelineClip>, recordHistory?: boolean) => void;
+  onLanguageChange: (lang: LanguageCode) => void;
+  onCommitHistory: () => void;
+}
+
+const HEADER_W = 188;
+
+export const Timeline: React.FC<TimelineProps> = ({
+  project,
+  currentTime,
+  totalDuration,
+  selectedClipId,
+  zoom,
+  snapEnabled,
+  canUndo,
+  canRedo,
+  onSelectClip,
+  onSeek,
+  onZoomChange,
+  onToggleSnap,
+  onSplit,
+  onMerge,
+  onDuplicate,
+  onDelete,
+  onUndo,
+  onRedo,
+  onUpdateTrack,
+  onUpdateClip,
+  onLanguageChange,
+  onCommitHistory,
+}) => {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [dragState, setDragState] = useState<{
+    clipId: string;
+    mode: 'move' | 'trim-left' | 'trim-right';
+    startX: number;
+    origStart: number;
+    origDuration: number;
+    origOffset: number;
+  } | null>(null);
+
+  const assetMap = useMemo(
+    () => new Map(project.assets.map((a) => [a.id, a])),
+    [project.assets]
+  );
+
+  const timelineWidth = Math.max(960, Math.ceil((totalDuration + 6) * zoom));
+
+  const rulerStep = zoom >= 90 ? 1 : zoom >= 45 ? 2 : 5;
+  const ticks = useMemo(() => {
+    const arr: number[] = [];
+    const maxSec = Math.ceil(totalDuration + 6);
+    for (let s = 0; s <= maxSec; s += rulerStep) arr.push(s);
+    return arr;
+  }, [totalDuration, rulerStep]);
+
+  const handleRulerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const updateTime = (clientX: number) => {
+      const x = clientX - rect.left;
+      const t = Math.max(0, Math.min(totalDuration, x / zoom));
+      onSeek(t);
+    };
+    updateTime(e.clientX);
+    const onMove = (ev: PointerEvent) => updateTime(ev.clientX);
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const snapTime = (candidate: number, excludeId: string): number => {
+    if (!snapEnabled) return candidate;
+    const threshold = 8 / zoom;
+    const targets = [0, currentTime];
+    for (const c of project.clips) {
+      if (c.id === excludeId) continue;
+      targets.push(c.startTime, c.startTime + c.duration);
+    }
+    for (const t of targets) {
+      if (Math.abs(candidate - t) <= threshold) return t;
+    }
+    return candidate;
+  };
+
+  const startClipDrag = (
+    e: React.PointerEvent,
+    clip: TimelineClip,
+    mode: 'move' | 'trim-left' | 'trim-right'
+  ) => {
+    const track = project.tracks.find((t) => t.id === clip.trackId);
+    if (track?.locked) return;
+    e.stopPropagation();
+    onSelectClip(clip.id);
+    onCommitHistory();
+
+    const state = {
+      clipId: clip.id,
+      mode,
+      startX: e.clientX,
+      origStart: clip.startTime,
+      origDuration: clip.duration,
+      origOffset: clip.sourceOffset,
+    };
+    setDragState(state);
+
+    const onMove = (ev: PointerEvent) => {
+      const deltaSec = (ev.clientX - state.startX) / zoom;
+      if (state.mode === 'move') {
+        const nextStart = Math.max(0, snapTime(state.origStart + deltaSec, state.clipId));
+        onUpdateClip(state.clipId, { startTime: Number(nextStart.toFixed(2)) }, false);
+      } else if (state.mode === 'trim-left') {
+        const clamped = Math.max(-state.origStart, Math.min(state.origDuration - 0.3, deltaSec));
+        const nextStart = Math.max(0, snapTime(state.origStart + clamped, state.clipId));
+        const appliedDelta = nextStart - state.origStart;
+        const nextDur = Math.max(0.3, state.origDuration - appliedDelta);
+        onUpdateClip(
+          state.clipId,
+          {
+            startTime: Number(nextStart.toFixed(2)),
+            duration: Number(nextDur.toFixed(2)),
+            sourceOffset: Math.max(0, Number((state.origOffset + appliedDelta).toFixed(2))),
+          },
+          false
+        );
+      } else if (state.mode === 'trim-right') {
+        const rawEnd = state.origStart + Math.max(0.3, state.origDuration + deltaSec);
+        const snappedEnd = snapTime(rawEnd, state.clipId);
+        const nextDur = Math.max(0.3, snappedEnd - state.origStart);
+        onUpdateClip(state.clipId, { duration: Number(nextDur.toFixed(2)) }, false);
+      }
+    };
+
+    const onUp = () => {
+      setDragState(null);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const canMerge = useMemo(() => {
+    if (!selectedClipId) return false;
+    const clip = project.clips.find((c) => c.id === selectedClipId);
+    if (!clip) return false;
+    const sameTrack = project.clips
+      .filter((c) => c.trackId === clip.trackId)
+      .sort((a, b) => a.startTime - b.startTime);
+    const idx = sameTrack.findIndex((c) => c.id === clip.id);
+    return idx >= 0 && idx < sameTrack.length - 1;
+  }, [project.clips, selectedClipId]);
+
+  const handleFitZoom = () => {
+    const viewW = scrollRef.current?.clientWidth ?? 900;
+    const target = Math.max(24, Math.min(140, (viewW - 40) / Math.max(6, totalDuration + 1)));
+    onZoomChange(Math.round(target));
+  };
+
+  const transitionLabelMap = useMemo(
+    () => new Map(TRANSITION_OPTIONS.map((t) => [t.id, t.label])),
+    []
+  );
+
+  return (
+    <div className="flex flex-col h-full min-h-0 bg-[#101217] border-t border-[#232732] select-none">
+      {/* Timeline Action Toolbar */}
+      <div className="shrink-0 h-10 px-3 bg-[#14161B] border-b border-[#232732] flex items-center justify-between gap-3">
+        <div className="flex items-center gap-1 overflow-x-auto">
+          <button
+            type="button"
+            onClick={onSplit}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-[#D8DCE6] hover:text-white hover:bg-[#222632] rounded transition-colors whitespace-nowrap shrink-0"
+            title="Potong klip di posisi playhead (S)"
+          >
+            <Scissors className="w-3.5 h-3.5 text-[#E59F24]" />
+            <span>Potong</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onMerge}
+            disabled={!canMerge}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-[#D8DCE6] hover:text-white hover:bg-[#222632] rounded transition-colors disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
+            title="Gabung klip terpilih dengan klip berikutnya"
+          >
+            <Merge className="w-3.5 h-3.5" />
+            <span>Gabung</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onDuplicate}
+            disabled={!selectedClipId}
+            className="inline-flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-[#B8C0D0] hover:text-white hover:bg-[#222632] rounded transition-colors disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
+            title="Duplikat klip terpilih"
+          >
+            <Copy className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Duplikat</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onDelete}
+            disabled={!selectedClipId}
+            className="inline-flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-[#B8C0D0] hover:text-red-400 hover:bg-red-500/10 rounded transition-colors disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
+            title="Hapus klip terpilih (Delete)"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Hapus</span>
+          </button>
+
+          <span className="w-px h-4 bg-[#272B36] mx-1.5 shrink-0" aria-hidden="true" />
+
+          <button
+            type="button"
+            onClick={onUndo}
+            disabled={!canUndo}
+            className="p-1.5 text-[#9BA3B4] hover:text-white hover:bg-[#222632] rounded transition-colors disabled:opacity-30 disabled:pointer-events-none shrink-0"
+            title="Urungkan (Ctrl+Z)"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onRedo}
+            disabled={!canRedo}
+            className="p-1.5 text-[#9BA3B4] hover:text-white hover:bg-[#222632] rounded transition-colors disabled:opacity-30 disabled:pointer-events-none shrink-0"
+            title="Ulangi (Ctrl+Y)"
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onToggleSnap}
+            className={`inline-flex items-center gap-1 px-2 py-1 text-xs rounded transition-colors whitespace-nowrap ${
+              snapEnabled ? 'bg-[#E59F24]/18 text-[#E59F24]' : 'text-[#8A92A3] hover:text-white hover:bg-[#222632]'
+            }`}
+            title="Snap otomatis ke tepi klip dan playhead"
+          >
+            <Magnet className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">Snap</span>
+          </button>
+
+          <div className="flex items-center gap-1 border-l border-[#272B36] pl-2">
+            <button
+              type="button"
+              onClick={() => onZoomChange(Math.max(20, zoom - 15))}
+              className="p-1 text-[#9BA3B4] hover:text-white rounded hover:bg-[#222632]"
+              title="Perkecil timeline"
+            >
+              <Minus className="w-3.5 h-3.5" />
+            </button>
+            <input
+              type="range"
+              min={20}
+              max={150}
+              value={zoom}
+              onChange={(e) => onZoomChange(Number(e.target.value))}
+              className="studio-slider w-20 hidden sm:block"
+              aria-label="Zoom timeline"
+            />
+            <button
+              type="button"
+              onClick={() => onZoomChange(Math.min(150, zoom + 15))}
+              className="p-1 text-[#9BA3B4] hover:text-white rounded hover:bg-[#222632]"
+              title="Perbesar timeline"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleFitZoom}
+              className="p-1 text-[#9BA3B4] hover:text-white rounded hover:bg-[#222632]"
+              title="Pas dengan layar"
+            >
+              <Maximize2 className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Tracks Grid */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        {/* Sticky Left Track Headers */}
+        <div
+          className="shrink-0 bg-[#13151A] border-r border-[#232732] overflow-hidden flex flex-col"
+          style={{ width: HEADER_W }}
+        >
+          {/* Ruler corner */}
+          <div className="h-7 shrink-0 border-b border-[#232732] px-3 flex items-center text-[11px] font-mono tabular-nums text-[#7C8496]">
+            {formatShortTime(currentTime)}
+          </div>
+
+          <div className="flex-1 overflow-y-auto overflow-x-hidden">
+            {project.tracks.map((track) => {
+              const isAudio = track.type === 'audio' || track.type === 'multilingual' || track.type === 'voiceover';
+              return (
+                <div
+                  key={track.id}
+                  style={{ height: track.height }}
+                  className="px-2.5 border-b border-[#1E222B] flex items-center justify-between gap-1.5"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className="text-[10px] font-mono font-semibold tracking-tight shrink-0"
+                        style={{ color: track.color }}
+                      >
+                        {track.shortLabel}
+                      </span>
+                      <span className="text-[11px] text-[#C8CFDE] truncate">
+                        {track.label}
+                      </span>
+                    </div>
+                    {track.type === 'multilingual' && (
+                      <select
+                        value={project.activeLanguage}
+                        onChange={(e) => onLanguageChange(e.target.value as LanguageCode)}
+                        aria-label="Bahasa aktif trek multibahasa"
+                        className="mt-0.5 bg-[#1B1E26] border border-[#2C3140] text-[10px] text-[#D8DCE6] px-1 py-0.5 rounded outline-none w-full"
+                      >
+                        {LANGUAGES.map((l) => (
+                          <option key={l.code} value={l.code}>
+                            {l.code.toUpperCase()} · {l.name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    {isAudio ? (
+                      <button
+                        type="button"
+                        onClick={() => onUpdateTrack(track.id, { muted: !track.muted })}
+                        className={`p-1 rounded hover:bg-[#222632] ${
+                          track.muted ? 'text-red-400' : 'text-[#7C8496] hover:text-white'
+                        }`}
+                        title={track.muted ? 'Nyalakan audio trek' : 'Bisukan trek'}
+                      >
+                        {track.muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onUpdateTrack(track.id, { visible: !track.visible })}
+                        className={`p-1 rounded hover:bg-[#222632] ${
+                          !track.visible ? 'text-amber-400' : 'text-[#7C8496] hover:text-white'
+                        }`}
+                        title={track.visible ? 'Sembunyikan layer' : 'Tampilkan layer'}
+                      >
+                        {track.visible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onUpdateTrack(track.id, { locked: !track.locked })}
+                      className={`p-1 rounded hover:bg-[#222632] ${
+                        track.locked ? 'text-[#E59F24]' : 'text-[#687082] hover:text-white'
+                      }`}
+                      title={track.locked ? 'Buka kunci trek' : 'Kunci trek'}
+                    >
+                      {track.locked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Scrollable Lanes & Ruler */}
+        <div ref={scrollRef} className="flex-1 min-w-0 overflow-auto relative bg-[#0D0F13]">
+          <div style={{ width: timelineWidth }} className="relative min-h-full flex flex-col">
+            {/* Time Ruler */}
+            <div
+              onPointerDown={handleRulerPointerDown}
+              className="sticky top-0 z-20 h-7 bg-[#121419] border-b border-[#232732] cursor-ew-resize"
+            >
+              {ticks.map((sec) => (
+                <div
+                  key={sec}
+                  style={{ left: sec * zoom }}
+                  className="absolute top-0 bottom-0 flex flex-col justify-between pointer-events-none"
+                >
+                  <span className="pl-1 text-[10px] font-mono tabular-nums text-[#7C8496] leading-tight mt-0.5">
+                    {formatShortTime(sec).replace('.0', '')}
+                  </span>
+                  <div className="w-px h-2 bg-[#343A4A]" />
+                </div>
+              ))}
+            </div>
+
+            {/* Track Lanes */}
+            <div
+              className="relative flex-1"
+              onClick={() => onSelectClip(null)}
+            >
+              {project.tracks.map((track) => {
+                const trackClips = project.clips.filter((c) => c.trackId === track.id);
+                return (
+                  <div
+                    key={track.id}
+                    style={{ height: track.height }}
+                    className={`relative border-b border-[#191C24] ${
+                      track.locked ? 'opacity-70' : ''
+                    }`}
+                  >
+                    {trackClips.map((clip) => {
+                      const isSelected = clip.id === selectedClipId;
+                      const asset = clip.assetId ? assetMap.get(clip.assetId) : undefined;
+                      const left = clip.startTime * zoom;
+                      const width = Math.max(24, clip.duration * zoom);
+                      const isInactiveLang =
+                        track.type === 'multilingual' &&
+                        clip.language &&
+                        clip.language !== project.activeLanguage;
+
+                      const transLabel =
+                        clip.transitionIn !== 'none'
+                          ? transitionLabelMap.get(clip.transitionIn) ?? clip.transitionIn
+                          : null;
+
+                      return (
+                        <div
+                          key={clip.id}
+                          style={{
+                            left,
+                            width,
+                            top: 4,
+                            bottom: 4,
+                            borderColor: isSelected ? '#E59F24' : `${track.color}88`,
+                            backgroundColor: isSelected
+                              ? `${track.color}38`
+                              : `${track.color}22`,
+                          }}
+                          onPointerDown={(e) => startClipDrag(e, clip, 'move')}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectClip(clip.id);
+                          }}
+                          className={`group absolute border rounded-[4px] overflow-hidden cursor-grab active:cursor-grabbing transition-shadow ${
+                            isSelected ? 'ring-1 ring-[#E59F24] z-10 shadow-md' : 'hover:brightness-110'
+                          } ${isInactiveLang ? 'opacity-40' : ''} ${
+                            dragState?.clipId === clip.id ? 'z-20' : ''
+                          }`}
+                        >
+                          {/* Subtle background thumbnail strip for image clips */}
+                          {asset?.thumbnail && (clip.kind === 'image' || clip.kind === 'video') && (
+                            <div
+                              className="absolute inset-0 bg-repeat-x bg-cover opacity-35 pointer-events-none"
+                              style={{
+                                backgroundImage: `url(${asset.thumbnail})`,
+                                backgroundSize: 'auto 100%',
+                              }}
+                            />
+                          )}
+
+                          {/* Waveform bars for audio/voiceover clips */}
+                          {(clip.kind === 'audio' || clip.waveform) && (
+                            <div className="absolute inset-x-1 inset-y-1 flex items-end gap-[2px] opacity-55 pointer-events-none overflow-hidden">
+                              {(clip.waveform ?? Array.from({ length: 40 }, (_, i) => 0.3 + 0.4 * Math.abs(Math.sin(i * 0.7)))).map(
+                                (amp, i) => (
+                                  <div
+                                    key={i}
+                                    className="flex-1 rounded-t-xs"
+                                    style={{
+                                      height: `${Math.round(amp * 100)}%`,
+                                      backgroundColor: track.color,
+                                      minWidth: 2,
+                                    }}
+                                  />
+                                )
+                              )}
+                            </div>
+                          )}
+
+                          {/* Clip label & quiet metadata */}
+                          <div className="relative z-10 h-full px-2 flex flex-col justify-between py-0.5 pointer-events-none">
+                            <div className="flex items-center justify-between gap-2 min-w-0">
+                              <span className="text-[11px] font-medium text-white truncate drop-shadow">
+                                {clip.language ? `${clip.language.toUpperCase()} · ` : ''}
+                                {clip.name}
+                              </span>
+                              <span className="text-[10px] font-mono tabular-nums text-white/75 shrink-0">
+                                {clip.duration.toFixed(1)}s
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 text-[10px] text-white/75 truncate">
+                              {transLabel && (clip.kind === 'image' || clip.kind === 'video') && (
+                                <span className="truncate">{transLabel}</span>
+                              )}
+                              {clip.chromaKey.enabled && (
+                                <span className="text-emerald-300 shrink-0">· Chroma</span>
+                              )}
+                              {clip.stabilization.enabled && (
+                                <span className="text-sky-300 shrink-0">· Stabil</span>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Left Trim Handle */}
+                          <div
+                            onPointerDown={(e) => startClipDrag(e, clip, 'trim-left')}
+                            className="absolute inset-y-0 left-0 w-2 cursor-ew-resize bg-white/0 group-hover:bg-white/25 transition-colors z-20"
+                            title="Seret untuk memangkas awal klip"
+                          />
+
+                          {/* Right Trim Handle */}
+                          <div
+                            onPointerDown={(e) => startClipDrag(e, clip, 'trim-right')}
+                            className="absolute inset-y-0 right-0 w-2 cursor-ew-resize bg-white/0 group-hover:bg-white/25 transition-colors z-20"
+                            title="Seret untuk memangkas akhir klip"
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+
+              {/* Playhead vertical needle */}
+              <div
+                style={{ left: currentTime * zoom }}
+                className="absolute top-0 bottom-0 w-px bg-[#E59F24] z-30 pointer-events-none"
+              >
+                <div className="absolute -top-7 -translate-x-1/2 w-3 h-3.5 bg-[#E59F24] [clip-path:polygon(0%_0%,100%_0%,100%_65%,50%_100%,0%_65%)]" />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
