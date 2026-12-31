@@ -14,11 +14,11 @@ if errorlevel 1 (
 )
 
 echo [1/4] Memasang dependensi proyek...
-call npm install
+call npm install --legacy-peer-deps --no-audit --no-fund
 if errorlevel 1 exit /b 1
 
-echo [2/4] Memasang Electron & Electron Builder (dev)...
-call npm install -D electron electron-builder
+echo [2/4] Memasang Electron ^& Electron Builder (dev)...
+call npm install -D electron electron-builder --legacy-peer-deps --no-audit --no-fund
 if errorlevel 1 exit /b 1
 
 echo [3/4] Membangun aplikasi web (Vite) ^& server bundle...
@@ -28,11 +28,12 @@ call npx esbuild server.ts --bundle --platform=node --format=esm --packages=exte
 if errorlevel 1 exit /b 1
 
 echo [4/4] Memaketkan menjadi file .exe Windows...
-call npx electron-builder --win --config electron-builder.json
+set CSC_IDENTITY_AUTO_DISCOVERY=false
+call npx electron-builder --win --x64 --config electron-builder.json --publish never
 if errorlevel 1 exit /b 1
 
 echo.
 echo [SELESAI] File .exe tersedia di dalam folder: release\
 echo   - Kinemara-Studio-Portable.exe (langsung jalankan tanpa install)
-echo   - Kinemara Studio-0.0.0-x64.exe (installer lengkap)
+echo   - Kinemara-Studio-Setup-0.0.0-x64.exe (installer lengkap)
 pause

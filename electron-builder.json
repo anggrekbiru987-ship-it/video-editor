@@ -2,6 +2,7 @@
   "appId": "com.kinemarastudio.editor",
   "productName": "Kinemara Studio",
   "copyright": "Copyright © 2026 Kinemara Studio",
+  "npmRebuild": false,
   "directories": {
     "output": "release"
   },
@@ -12,9 +13,12 @@
     "!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}"
   ],
   "extraMetadata": {
-    "main": "electron/main.cjs"
+    "main": "electron/main.cjs",
+    "description": "Editor video profesional dengan timeline multi-layer, transisi 3D, chroma key, AI color grading, audio multibahasa, dan export 4K 60fps tanpa tanda air.",
+    "author": "Kinemara Studio"
   },
   "win": {
+    "signAndEditExecutable": false,
     "target": [
       {
         "target": "nsis",
@@ -25,7 +29,7 @@
         "arch": ["x64"]
       }
     ],
-    "artifactName": "${productName}-${version}-${arch}.${ext}"
+    "artifactName": "Kinemara-Studio-Setup-${version}-${arch}.${ext}"
   },
   "nsis": {
     "oneClick": false,
