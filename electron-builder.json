@@ -2,6 +2,8 @@
   "appId": "com.kinemarastudio.editor",
   "productName": "Kinemara Studio",
   "copyright": "Copyright © 2026 Kinemara Studio",
+  "asar": true,
+  "compression": "normal",
   "npmRebuild": false,
   "directories": {
     "output": "release"
@@ -10,6 +12,7 @@
     "dist/**/*",
     "electron/**/*",
     "package.json",
+    "!node_modules/{firebase,@firebase,vite,@vitejs,@tailwindcss,tailwindcss,react,react-dom,lucide-react,lightningcss,rolldown,@rolldown,esbuild,@esbuild,typescript,tsx,autoprefixer}/**/*",
     "!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}"
   ],
   "extraMetadata": {
@@ -18,7 +21,7 @@
     "author": "Kinemara Studio"
   },
   "win": {
-    "icon": "build/icon.ico",
+    "icon": "electron/icon.ico",
     "signAndEditExecutable": false,
     "target": [
       {
@@ -37,9 +40,9 @@
     "allowToChangeInstallationDirectory": true,
     "createDesktopShortcut": true,
     "createStartMenuShortcut": true,
-    "installerIcon": "build/icon.ico",
-    "uninstallerIcon": "build/icon.ico",
-    "installerHeaderIcon": "build/icon.ico"
+    "installerIcon": "electron/icon.ico",
+    "uninstallerIcon": "electron/icon.ico",
+    "installerHeaderIcon": "electron/icon.ico"
   },
   "portable": {
     "artifactName": "Kinemara-Studio-Portable.exe"
