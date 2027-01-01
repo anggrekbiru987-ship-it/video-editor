@@ -204,11 +204,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     []
   );
 
-  const outputFileName = `${(settings.fileName || slugifyTitle(ytTitle || project.name)).trim()}.${actualExt}`;
+  const baseFileName =
+    (settings.fileName || slugifyTitle(ytTitle || project.name))
+      .trim()
+      .replace(/\.(mp4|webm|mov|mkv|avi)$/i, '') || 'video-editor-2-export';
+  const outputFileName = `${baseFileName}.${actualExt}`;
   const displayExt = status === 'done' ? actualExt : settings.format;
   const previewSavePath = dirHandle
-    ? `${dirHandle.name}/${settings.fileName || slugifyTitle(project.name)}.${displayExt}`
-    : `Folder Unduhan (Downloads)/${settings.fileName || slugifyTitle(project.name)}.${displayExt}`;
+    ? `${dirHandle.name}/${baseFileName}.${displayExt}`
+    : `Folder Unduhan (Downloads)/${baseFileName}.${displayExt}`;
 
   const handleTitleChange = (val: string) => {
     setYtTitle(val);
@@ -461,7 +465,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
       // If user pre-selected a save directory, automatically save the file right there
       if (dirHandle) {
-        const finalName = `${(settings.fileName || slugifyTitle(ytTitle || project.name)).trim()}.${ext}`;
+        const finalName = `${baseFileName}.${ext}`;
         try {
           const fh = await dirHandle.getFileHandle(finalName, { create: true });
           const w = await fh.createWritable();
