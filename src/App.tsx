@@ -16,8 +16,12 @@ import {
   DEFAULT_STABILIZATION,
   INITIAL_PROJECT,
 } from './editor/presets';
-import { getProjectDuration, uid } from './editor/utils';
-import { createMediaCache, preloadAllVisualAssets } from './editor/renderer';
+import { getProjectDuration, hexToRgb, uid } from './editor/utils';
+import {
+  createMediaCache,
+  detectBorderBackgroundColor,
+  preloadAllVisualAssets,
+} from './editor/renderer';
 import { StudioAudioEngine } from './editor/audioEngine';
 import { PreviewMonitor } from './components/PreviewMonitor';
 import { InspectorPanel } from './components/InspectorPanel';
@@ -287,6 +291,158 @@ export default function App() {
       showToast(`"${clip.name}" ditambahkan ke trek ${track.shortLabel}`);
     },
     [project.tracks, project.clips, currentTime, commitHistory, showToast]
+  );
+
+  const handleDropAsset = useCallback(
+    (assetId: string, trackId: string, startTime: number) => {
+      const asset = projectRef.current.assets.find((a) => a.id === assetId);
+      if (!asset) return;
+
+      let targetTrack = projectRef.current.tracks.find((t) => t.id === trackId);
+      const isAudioTrack = (t?: Track) =>
+        Boolean(t && (t.type === 'audio' || t.type === 'multilingual' || t.type === 'voiceover'));
+      const isVisualTrack = (t?: Track) =>
+        Boolean(t && (t.type === 'video' || t.type === 'overlay'));
+
+      // Smart route if dropped on an incompatible track
+      if (asset.kind === 'audio' && !isAudioTrack(targetTrack)) {
+        targetTrack = projectRef.current.tracks.find((t) => t.type === 'audio');
+      } else if ((asset.kind === 'image' || asset.kind === 'video') && !isVisualTrack(targetTrack)) {
+        targetTrack = projectRef.current.tracks.find((t) => t.type === 'video');
+      }
+
+      if (!targetTrack) return;
+      if (targetTrack.locked) {
+        showToast('Trek terkunci — buka kunci terlebih dahulu');
+        return;
+      }
+
+      commitHistory();
+      const safeStart = Math.max(0, Number(startTime.toFixed(2)));
+      const clip: TimelineClip = {
+        id: uid('clip'),
+        trackId: targetTrack.id,
+        assetId: asset.id,
+        name: asset.name.replace(/\.[^.]+$/, ''),
+        kind: asset.kind,
+        startTime: safeStart,
+        duration: Math.max(0.8, asset.duration),
+        sourceOffset: 0,
+        speed: 1,
+        volume: asset.kind === 'audio' ? 0.9 : 1,
+        opacity: 1,
+        language: asset.language,
+        transitionIn: targetTrack.type === 'video' ? 'dissolve' : 'none',
+        transitionDuration: 0.6,
+        colorGrade: { ...DEFAULT_GRADE },
+        chromaKey: asset.isChromaSample
+          ? { ...DEFAULT_CHROMA, enabled: true, keyColor: '#0B7B34', similarity: 44, smoothness: 26, spill: 65 }
+          : { ...DEFAULT_CHROMA },
+        stabilization: { ...DEFAULT_STABILIZATION },
+        waveform: asset.waveform,
+      };
+
+      setProject((prev) => ({ ...prev, clips: [...prev.clips, clip] }));
+      setSelectedClipId(clip.id);
+      showToast(`"${clip.name}" dijatuhkan ke ${targetTrack.shortLabel} (${safeStart.toFixed(1)}s)`);
+    },
+    [commitHistory, showToast]
+  );
+
+  const handleToggleRemoveBg = useCallback(
+    (clipId: string) => {
+      const currentProject = projectRef.current;
+      const clip = currentProject.clips.find((c) => c.id === clipId);
+      if (!clip || (clip.kind !== 'image' && clip.kind !== 'video')) return;
+
+      const track = currentProject.tracks.find((t) => t.id === clip.trackId);
+      if (track?.locked) {
+        showToast('Trek terkunci — buka kunci terlebih dahulu');
+        return;
+      }
+
+      commitHistory();
+      setSelectedClipId(clip.id);
+
+      if (clip.chromaKey.enabled) {
+        setProject((prev) => ({
+          ...prev,
+          clips: prev.clips.map((c) =>
+            c.id === clip.id ? { ...c, chromaKey: { ...c.chromaKey, enabled: false } } : c
+          ),
+        }));
+        showToast(`Background "${clip.name}" dikembalikan`);
+        return;
+      }
+
+      const applyDetected = (detectedHex: string) => {
+        const [kr, kg, kb] = hexToRgb(detectedHex);
+        const kCb = -0.168736 * kr - 0.331264 * kg + 0.5 * kb;
+        const kCr = 0.5 * kr - 0.418688 * kg - 0.081312 * kb;
+        const isChromatic = Math.hypot(kCb, kCr) > 18;
+        const isOverlayTrack = track?.type === 'overlay';
+
+        setProject((prev) => ({
+          ...prev,
+          clips: prev.clips.map((c) =>
+            c.id === clip.id
+              ? {
+                  ...c,
+                  chromaKey: {
+                    ...c.chromaKey,
+                    enabled: true,
+                    keyColor: detectedHex,
+                    similarity: isChromatic ? 42 : 30,
+                    smoothness: isChromatic ? 24 : 18,
+                    spill: isChromatic ? 60 : 0,
+                    scale: isOverlayTrack ? c.chromaKey.scale : 1,
+                    posX: isOverlayTrack ? c.chromaKey.posX : 0,
+                    posY: isOverlayTrack ? c.chromaKey.posY : 0,
+                  },
+                }
+              : c
+          ),
+        }));
+        showToast(`Background dihapus otomatis (${detectedHex})`);
+      };
+
+      const asset = clip.assetId
+        ? currentProject.assets.find((a) => a.id === clip.assetId)
+        : undefined;
+      if (!asset) {
+        applyDetected('#0B7B34');
+        return;
+      }
+
+      if (asset.kind === 'image') {
+        const cachedImg = mediaCacheRef.current.images.get(asset.id);
+        if (cachedImg && cachedImg.complete && cachedImg.naturalWidth > 0) {
+          applyDetected(detectBorderBackgroundColor(cachedImg));
+          return;
+        }
+        const img = new Image();
+        if (!asset.src.startsWith('blob:') && !asset.src.startsWith('data:')) {
+          img.crossOrigin = 'anonymous';
+        }
+        img.onload = () => applyDetected(detectBorderBackgroundColor(img));
+        img.onerror = () => applyDetected('#0B7B34');
+        img.src = asset.src;
+        return;
+      }
+
+      const cachedVid = mediaCacheRef.current.videos.get(asset.id);
+      if (cachedVid && cachedVid.readyState >= 2 && cachedVid.videoWidth > 0) {
+        applyDetected(detectBorderBackgroundColor(cachedVid));
+        return;
+      }
+      const fallbackFrame = mediaCacheRef.current.lastFrames.get(asset.id);
+      if (fallbackFrame) {
+        applyDetected(detectBorderBackgroundColor(fallbackFrame));
+        return;
+      }
+      applyDetected(asset.isChromaSample ? '#0B7B34' : '#101218');
+    },
+    [commitHistory, showToast]
   );
 
   const handleAddAsset = useCallback(
@@ -808,6 +964,8 @@ export default function App() {
             showToast(`Trek audio multibahasa aktif: ${lang.toUpperCase()}`);
           }}
           onCommitHistory={commitHistory}
+          onDropAsset={handleDropAsset}
+          onToggleRemoveBg={handleToggleRemoveBg}
         />
       </div>
 

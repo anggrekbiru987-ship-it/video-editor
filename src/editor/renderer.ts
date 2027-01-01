@@ -11,6 +11,7 @@ import { hexToRgb } from './utils';
 export interface MediaCache {
   images: Map<string, HTMLImageElement>;
   videos: Map<string, HTMLVideoElement>;
+  clipVideos?: Map<string, HTMLVideoElement>;
   lastFrames: Map<string, HTMLCanvasElement>;
 }
 
@@ -23,7 +24,7 @@ export function createMediaCache(): MediaCache {
 }
 
 export function pauseAllCachedVideos(cache: MediaCache): void {
-  cache.videos.forEach((video) => {
+  const pauseOne = (video: HTMLVideoElement) => {
     if (!video.paused) {
       try {
         video.pause();
@@ -31,7 +32,9 @@ export function pauseAllCachedVideos(cache: MediaCache): void {
         // ignore
       }
     }
-  });
+  };
+  cache.videos.forEach(pauseOne);
+  cache.clipVideos?.forEach(pauseOne);
 }
 
 export function ensureAssetLoaded(
@@ -110,24 +113,29 @@ function syncVideoElement(
   isPlaying: boolean,
   isExport: boolean
 ) {
-  if (!Number.isFinite(video.duration) || video.duration <= 0) return;
-  const clampedTarget = Math.min(Math.max(0, video.duration - 0.04), Math.max(0, targetTime));
+  const hasFiniteDuration = Number.isFinite(video.duration) && video.duration > 0;
+  if (!hasFiniteDuration && video.readyState < 1) return;
+  const clampedTarget = hasFiniteDuration
+    ? Math.min(Math.max(0, video.duration - 0.04), Math.max(0, targetTime))
+    : Math.max(0, targetTime);
   const safeSpeed = Math.max(0.25, Math.min(4, speed));
 
   if (isPlaying) {
     if (Math.abs(video.playbackRate - safeSpeed) > 0.01) {
       video.playbackRate = safeSpeed;
     }
-    // During export, use a slightly tighter drift tolerance while still letting native decoding run smoothly
-    const driftLimit = isExport ? 0.35 : 0.45;
-    if (!video.seeking && Math.abs(video.currentTime - clampedTarget) > driftLimit) {
+    const delta = clampedTarget - video.currentTime;
+    const forwardLimit = isExport ? 0.35 : 0.45;
+    const backwardLimit = isExport ? 0.35 : 0.65;
+    // Never micro-seek backward during forward playback — prevents flickering/reversing frames
+    if (hasFiniteDuration && !video.seeking && (delta > forwardLimit || delta < -backwardLimit)) {
       try {
         video.currentTime = clampedTarget;
       } catch {
         // ignore seek lock
       }
     }
-    if (video.paused && clampedTarget < video.duration - 0.06) {
+    if (video.paused && (!hasFiniteDuration || clampedTarget < video.duration - 0.06)) {
       void video.play().catch(() => {
         // ignore autoplay interruption
       });
@@ -141,7 +149,7 @@ function syncVideoElement(
       }
     }
     const tolerance = isExport ? 0.03 : 0.05;
-    if (!video.seeking && Math.abs(video.currentTime - clampedTarget) > tolerance) {
+    if (hasFiniteDuration && !video.seeking && Math.abs(video.currentTime - clampedTarget) > tolerance) {
       try {
         video.currentTime = clampedTarget;
       } catch {
@@ -327,6 +335,84 @@ function drawContain(
   ctx.drawImage(source, x, y, dw, dh);
 }
 
+function toHexByte(v: number): string {
+  return Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0');
+}
+
+export function detectBorderBackgroundColor(
+  source: HTMLImageElement | HTMLVideoElement | HTMLCanvasElement
+): string {
+  const sw = 64;
+  const sh = 64;
+  const sample = document.createElement('canvas');
+  sample.width = sw;
+  sample.height = sh;
+  const ctx = sample.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return '#0B7B34';
+
+  try {
+    ctx.drawImage(source, 0, 0, sw, sh);
+    const data = ctx.getImageData(0, 0, sw, sh).data;
+    const buckets = new Map<string, { count: number; r: number; g: number; b: number }>();
+
+    const addPixel = (x: number, y: number, weight = 1) => {
+      const idx = (y * sw + x) * 4;
+      if (data[idx + 3] < 40) return;
+      const r = data[idx];
+      const g = data[idx + 1];
+      const b = data[idx + 2];
+      // Quantize into 16-level buckets to cluster slightly noisy/lit studio backdrops
+      const key = `${r >> 4}-${g >> 4}-${b >> 4}`;
+      const existing = buckets.get(key);
+      if (existing) {
+        existing.count += weight;
+        existing.r += r * weight;
+        existing.g += g * weight;
+        existing.b += b * weight;
+      } else {
+        buckets.set(key, { count: weight, r: r * weight, g: g * weight, b: b * weight });
+      }
+    };
+
+    // Sample top, left, and right borders (weight corners more heavily)
+    for (let x = 0; x < sw; x++) {
+      const cornerWeight = x < 8 || x >= sw - 8 ? 3 : 1;
+      addPixel(x, 0, cornerWeight);
+      addPixel(x, 2, cornerWeight);
+    }
+    for (let y = 0; y < sh; y++) {
+      const sideWeight = y < sh * 0.65 ? 2 : 1;
+      addPixel(0, y, sideWeight);
+      addPixel(sw - 1, y, sideWeight);
+    }
+
+    let best: { count: number; r: number; g: number; b: number } | null = null;
+    buckets.forEach((entry) => {
+      if (!best || entry.count > best.count) best = entry;
+    });
+
+    if (!best) return '#0B7B34';
+    const picked = best as { count: number; r: number; g: number; b: number };
+    return `#${toHexByte(picked.r / picked.count)}${toHexByte(picked.g / picked.count)}${toHexByte(
+      picked.b / picked.count
+    )}`.toUpperCase();
+  } catch {
+    return '#0B7B34';
+  }
+}
+
+function drawCheckerboard(ctx: CanvasRenderingContext2D, w: number, h: number) {
+  const size = Math.max(12, Math.round(Math.min(w, h) / 28));
+  ctx.fillStyle = '#15181F';
+  ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = '#20242E';
+  for (let y = 0; y < h; y += size) {
+    for (let x = ((y / size) % 2) * size; x < w; x += size * 2) {
+      ctx.fillRect(x, y, size, size);
+    }
+  }
+}
+
 function applyChromaKeyToCanvas(
   source: HTMLImageElement | HTMLVideoElement | HTMLCanvasElement,
   chroma: ChromaKeySettings
@@ -362,27 +448,38 @@ function applyChromaKeyToCanvas(
   const d = imgData.data;
   const [kr, kg, kb] = hexToRgb(chroma.keyColor);
 
-  // Convert key color to simple YCbCr-inspired chroma coordinates (illuminance-tolerant green screen!)
+  // Convert key color to YCbCr-inspired chroma coordinates
+  const kLuma = 0.299 * kr + 0.587 * kg + 0.114 * kb;
   const kCb = -0.168736 * kr - 0.331264 * kg + 0.5 * kb;
   const kCr = 0.5 * kr - 0.418688 * kg - 0.081312 * kb;
+  const isChromaticKey = Math.hypot(kCb, kCr) > 18;
 
-  const sim = (chroma.similarity / 100) * 115 + 12;
-  const smooth = Math.max(1, (chroma.smoothness / 100) * 75);
-  const spillFactor = chroma.spill / 100;
-  const isGreenKey = kg > kr && kg > kb;
-  const isBlueKey = kb > kr && kb > kg;
+  const sim = isChromaticKey
+    ? (chroma.similarity / 100) * 115 + 12
+    : (chroma.similarity / 100) * 165 + 10;
+  const smooth = Math.max(1, (chroma.smoothness / 100) * (isChromaticKey ? 75 : 65));
+  const spillFactor = isChromaticKey ? chroma.spill / 100 : 0;
+  const isGreenKey = isChromaticKey && kg > kr && kg > kb;
+  const isBlueKey = isChromaticKey && kb > kr && kb > kg;
 
   for (let i = 0; i < d.length; i += 4) {
     const r = d[i];
     const g = d[i + 1];
     const b = d[i + 2];
 
-    const cb = -0.168736 * r - 0.331264 * g + 0.5 * b;
-    const cr = 0.5 * r - 0.418688 * g - 0.081312 * b;
-
-    const chromaDist = Math.hypot(cb - kCb, cr - kCr);
-    const rgbDist = Math.hypot(r - kr, g - kg, b - kb) * 0.35;
-    const dist = chromaDist * 0.8 + rgbDist * 0.2;
+    let dist: number;
+    if (isChromaticKey) {
+      const cb = -0.168736 * r - 0.331264 * g + 0.5 * b;
+      const cr = 0.5 * r - 0.418688 * g - 0.081312 * b;
+      const chromaDist = Math.hypot(cb - kCb, cr - kCr);
+      const rgbDist = Math.hypot(r - kr, g - kg, b - kb) * 0.35;
+      dist = chromaDist * 0.8 + rgbDist * 0.2;
+    } else {
+      // Neutral/achromatic backdrop (white, black, gray studio background)
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      const rgbDist = Math.hypot(r - kr, g - kg, b - kb);
+      dist = rgbDist * 0.72 + Math.abs(luma - kLuma) * 0.28;
+    }
 
     if (dist < sim) {
       d[i + 3] = 0;
@@ -582,12 +679,18 @@ function renderSingleClipToCanvas(
   skipVideoSync = false
 ) {
   ctx.clearRect(0, 0, w, h);
-  ctx.fillStyle = '#07080A';
-  ctx.fillRect(0, 0, w, h);
+  if (clip.chromaKey.enabled && !options.isExport) {
+    drawCheckerboard(ctx, w, h);
+  } else {
+    ctx.fillStyle = clip.chromaKey.enabled ? '#000000' : '#07080A';
+    ctx.fillRect(0, 0, w, h);
+  }
 
   if (!asset) return;
-  const source = ensureAssetLoaded(asset, cache, options.onMediaReady);
+  const dedicatedVideo = asset.kind === 'video' ? cache.clipVideos?.get(clip.id) : undefined;
+  const source = dedicatedVideo ?? ensureAssetLoaded(asset, cache, options.onMediaReady);
   if (!source) return;
+  const frameKey = dedicatedVideo ? clip.id : asset.id;
 
   const localTime = Math.max(0, timelineTime - clip.startTime);
   const progress = Math.min(1, Math.max(0, localTime / Math.max(0.01, clip.duration)));
@@ -595,7 +698,7 @@ function renderSingleClipToCanvas(
   let drawable: HTMLImageElement | HTMLVideoElement | HTMLCanvasElement | null = source;
 
   if (source instanceof HTMLVideoElement) {
-    if (!skipVideoSync) {
+    if (!skipVideoSync && !options.skipVideoSync) {
       const target = clip.sourceOffset + localTime * clip.speed;
       syncVideoElement(
         source,
@@ -605,16 +708,30 @@ function renderSingleClipToCanvas(
         Boolean(options.isExport)
       );
     }
-    if (source.readyState >= 2 && !source.seeking && source.videoWidth > 0) {
-      saveLastFrame(cache, asset.id, source);
+    if (options.isExport) {
+      // During export, always read directly from live decoded <video> whenever available
+      if (source.readyState >= 2 && source.videoWidth > 0) {
+        if (!options.skipVideoSync) {
+          saveLastFrame(cache, frameKey, source);
+        }
+        drawable = source;
+      } else {
+        drawable = cache.lastFrames.get(frameKey) ?? null;
+      }
+    } else if (source.readyState >= 2 && !source.seeking && source.videoWidth > 0) {
+      saveLastFrame(cache, frameKey, source);
       drawable = source;
     } else {
       // Hold previous decoded frame while seeking/buffering so preview NEVER flashes black
-      drawable = cache.lastFrames.get(asset.id) ?? (source.readyState >= 2 ? source : null);
+      drawable = cache.lastFrames.get(frameKey) ?? (source.readyState >= 2 ? source : null);
     }
   }
 
   if (!drawable) return;
+
+  const processed = clip.chromaKey.enabled
+    ? applyChromaKeyToCanvas(drawable, clip.chromaKey)
+    : drawable;
 
   // Subtle Ken Burns camera motion on image clips for cinematic video feel
   const kbScale = asset.kind === 'image' ? 1.02 + progress * 0.075 : 1;
@@ -628,11 +745,15 @@ function renderSingleClipToCanvas(
   if (applyGrade) {
     ctx.filter = buildCssFilter(clip.colorGrade);
   }
-  ctx.globalAlpha = clip.opacity;
-  drawCover(ctx, drawable, 0, 0, w, h, kbScale * stab.scale, kbPanX + stab.offsetX, stab.offsetY);
+  ctx.globalAlpha = clip.opacity * (clip.chromaKey.enabled ? clip.chromaKey.opacity : 1);
+  if (clip.chromaKey.enabled && (clip.chromaKey.scale !== 1 || clip.chromaKey.posX !== 0 || clip.chromaKey.posY !== 0)) {
+    drawContain(ctx, processed, w, h, clip.chromaKey);
+  } else {
+    drawCover(ctx, processed, 0, 0, w, h, kbScale * stab.scale, kbPanX + stab.offsetX, stab.offsetY);
+  }
   ctx.restore();
 
-  if (applyGrade) {
+  if (applyGrade && !clip.chromaKey.enabled) {
     applyPostGradeOverlays(ctx, w, h, clip.colorGrade, timelineTime);
   }
 }
@@ -931,6 +1052,7 @@ export interface RenderOptions {
   showGuides?: boolean;
   isExport?: boolean;
   isPlaying?: boolean;
+  skipVideoSync?: boolean;
   onMediaReady?: () => void;
 }
 
@@ -988,8 +1110,8 @@ export function renderFrame(
         fromCanvas = getScratch('b', w, h);
         const fromCtx = fromCanvas.getContext('2d');
         if (fromCtx) {
-          // Use cached last frame of previous clip if it's the same video asset to avoid double-seeking
-          const sameAsset = prevClip.assetId === activeV1.assetId;
+          // Use cached last frame of previous clip only if both clips share the exact same <video> element
+          const shareVideoEl = !cache.clipVideos && prevClip.assetId === activeV1.assetId;
           renderSingleClipToCanvas(
             fromCtx,
             w,
@@ -1001,7 +1123,7 @@ export function renderFrame(
             true,
             false,
             options,
-            sameAsset
+            shareVideoEl
           );
         }
       }
@@ -1083,18 +1205,31 @@ export function renderFrame(
     if (ov.assetId) activeAssetIds.add(ov.assetId);
     const asset = ov.assetId ? assetMap.get(ov.assetId) : undefined;
     if (!asset) continue;
-    const source = ensureAssetLoaded(asset, cache, options.onMediaReady);
+    const dedicatedVideo = asset.kind === 'video' ? cache.clipVideos?.get(ov.id) : undefined;
+    const source = dedicatedVideo ?? ensureAssetLoaded(asset, cache, options.onMediaReady);
     if (!source) continue;
+    const ovFrameKey = dedicatedVideo ? ov.id : asset.id;
 
     let ovDrawable: HTMLImageElement | HTMLVideoElement | HTMLCanvasElement | null = source;
     if (source instanceof HTMLVideoElement) {
-      const target = ov.sourceOffset + (time - ov.startTime) * ov.speed;
-      syncVideoElement(source, target, ov.speed, Boolean(options.isPlaying), Boolean(options.isExport));
-      if (source.readyState >= 2 && !source.seeking && source.videoWidth > 0) {
-        saveLastFrame(cache, asset.id, source);
+      if (!options.skipVideoSync) {
+        const target = ov.sourceOffset + (time - ov.startTime) * ov.speed;
+        syncVideoElement(source, target, ov.speed, Boolean(options.isPlaying), Boolean(options.isExport));
+      }
+      if (options.isExport) {
+        if (source.readyState >= 2 && source.videoWidth > 0) {
+          if (!options.skipVideoSync) {
+            saveLastFrame(cache, ovFrameKey, source);
+          }
+          ovDrawable = source;
+        } else {
+          ovDrawable = cache.lastFrames.get(ovFrameKey) ?? null;
+        }
+      } else if (source.readyState >= 2 && !source.seeking && source.videoWidth > 0) {
+        saveLastFrame(cache, ovFrameKey, source);
         ovDrawable = source;
       } else {
-        ovDrawable = cache.lastFrames.get(asset.id) ?? (source.readyState >= 2 ? source : null);
+        ovDrawable = cache.lastFrames.get(ovFrameKey) ?? (source.readyState >= 2 ? source : null);
       }
     }
     if (!ovDrawable) continue;
@@ -1111,7 +1246,7 @@ export function renderFrame(
   }
 
   // Pause any cached videos that are no longer active on this frame
-  if (options.isPlaying) {
+  if (options.isPlaying && !options.skipVideoSync) {
     cache.videos.forEach((vid, id) => {
       if (!activeAssetIds.has(id) && !vid.paused) {
         try {

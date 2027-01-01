@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftToLine,
   Copy,
+  Eraser,
   Eye,
   EyeOff,
   Lock,
@@ -49,6 +50,8 @@ interface TimelineProps {
   onUpdateClip: (clipId: string, patch: Partial<TimelineClip>, recordHistory?: boolean) => void;
   onLanguageChange: (lang: LanguageCode) => void;
   onCommitHistory: () => void;
+  onDropAsset: (assetId: string, trackId: string, startTime: number) => void;
+  onToggleRemoveBg: (clipId: string) => void;
 }
 
 const HEADER_W = 208;
@@ -80,11 +83,18 @@ export const Timeline: React.FC<TimelineProps> = ({
   onUpdateClip,
   onLanguageChange,
   onCommitHistory,
+  onDropAsset,
+  onToggleRemoveBg,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const timelineInnerRef = useRef<HTMLDivElement>(null);
   const [hoverX, setHoverX] = useState<number | null>(null);
   const [isScrubbing, setIsScrubbing] = useState(false);
+  const [dropTarget, setDropTarget] = useState<{
+    trackId: string;
+    time: number;
+    compatible: boolean;
+  } | null>(null);
   const [contextMenu, setContextMenu] = useState<{
     clipId: string;
     x: number;
@@ -130,12 +140,26 @@ export const Timeline: React.FC<TimelineProps> = ({
     return arr;
   }, [totalDuration, rulerStep]);
 
-  const clientXToTime = (clientX: number): number => {
+  const clientXToTime = (clientX: number, allowPastEnd = false): number => {
     const el = timelineInnerRef.current;
     if (!el) return 0;
     const rect = el.getBoundingClientRect();
     const x = clientX - rect.left;
-    return Math.max(0, Math.min(totalDuration, x / zoom));
+    const raw = Math.max(0, x / zoom);
+    return allowPastEnd ? raw : Math.min(totalDuration, raw);
+  };
+
+  const isTrackCompatibleWithDrag = (track: Track, types: readonly string[]): boolean => {
+    const isAudioDrag = types.includes('application/x-kinemara-kind-audio');
+    const isVisualDrag =
+      types.includes('application/x-kinemara-kind-image') ||
+      types.includes('application/x-kinemara-kind-video');
+    const isAudioTrack =
+      track.type === 'audio' || track.type === 'multilingual' || track.type === 'voiceover';
+    const isVisualTrack = track.type === 'video' || track.type === 'overlay';
+    if (isAudioDrag) return isAudioTrack;
+    if (isVisualDrag) return isVisualTrack;
+    return isAudioTrack || isVisualTrack;
   };
 
   const startPlayheadScrub = (e: React.PointerEvent, clearSelection = false) => {
@@ -271,16 +295,23 @@ export const Timeline: React.FC<TimelineProps> = ({
     window.addEventListener('pointercancel', onUp);
   };
 
+  const selectedClipObj = useMemo(
+    () => (selectedClipId ? project.clips.find((c) => c.id === selectedClipId) ?? null : null),
+    [project.clips, selectedClipId]
+  );
+
+  const canRemoveBgSelected = Boolean(
+    selectedClipObj && (selectedClipObj.kind === 'image' || selectedClipObj.kind === 'video')
+  );
+
   const canMerge = useMemo(() => {
-    if (!selectedClipId) return false;
-    const clip = project.clips.find((c) => c.id === selectedClipId);
-    if (!clip) return false;
+    if (!selectedClipObj) return false;
     const sameTrack = project.clips
-      .filter((c) => c.trackId === clip.trackId)
+      .filter((c) => c.trackId === selectedClipObj.trackId)
       .sort((a, b) => a.startTime - b.startTime);
-    const idx = sameTrack.findIndex((c) => c.id === clip.id);
+    const idx = sameTrack.findIndex((c) => c.id === selectedClipObj.id);
     return idx >= 0 && idx < sameTrack.length - 1;
-  }, [project.clips, selectedClipId]);
+  }, [project.clips, selectedClipObj]);
 
   const handleFitZoom = () => {
     const viewW = scrollRef.current?.clientWidth ?? 900;
@@ -328,6 +359,27 @@ export const Timeline: React.FC<TimelineProps> = ({
           >
             <Copy className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Duplikat</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (selectedClipObj) onToggleRemoveBg(selectedClipObj.id);
+            }}
+            disabled={!canRemoveBgSelected}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0 ${
+              selectedClipObj?.chromaKey.enabled
+                ? 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
+                : 'text-[#D8DCE6] hover:text-white hover:bg-[#222632]'
+            }`}
+            title={
+              selectedClipObj?.chromaKey.enabled
+                ? 'Kembalikan background klip terpilih'
+                : 'Hapus background klip video/gambar terpilih'
+            }
+          >
+            <Eraser className="w-3.5 h-3.5 text-emerald-400" />
+            <span>{selectedClipObj?.chromaKey.enabled ? 'Kembalikan BG' : 'Hapus BG'}</span>
           </button>
 
           <button
@@ -549,14 +601,64 @@ export const Timeline: React.FC<TimelineProps> = ({
             >
               {project.tracks.map((track) => {
                 const trackClips = project.clips.filter((c) => c.trackId === track.id);
+                const isDropHere = dropTarget?.trackId === track.id;
                 return (
                   <div
                     key={track.id}
                     style={{ height: track.height }}
-                    className={`relative border-b border-[#191C24] ${
-                      track.locked ? 'opacity-70' : ''
-                    }`}
+                    onDragOver={(e) => {
+                      const types = e.dataTransfer.types;
+                      if (
+                        !types.includes('application/x-kinemara-asset') &&
+                        !types.includes('text/plain')
+                      ) {
+                        return;
+                      }
+                      e.preventDefault();
+                      const compatible = !track.locked && isTrackCompatibleWithDrag(track, types);
+                      e.dataTransfer.dropEffect = compatible ? 'copy' : 'none';
+                      const rawTime = clientXToTime(e.clientX, true);
+                      const snapped = snapTime(rawTime, '');
+                      setDropTarget({
+                        trackId: track.id,
+                        time: Number(Math.max(0, snapped).toFixed(2)),
+                        compatible,
+                      });
+                    }}
+                    onDragLeave={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                        setDropTarget((prev) => (prev?.trackId === track.id ? null : prev));
+                      }
+                    }}
+                    onDrop={(e) => {
+                      const assetId =
+                        e.dataTransfer.getData('application/x-kinemara-asset') ||
+                        e.dataTransfer.getData('text/plain');
+                      setDropTarget(null);
+                      if (!assetId) return;
+                      e.preventDefault();
+                      const rawTime = clientXToTime(e.clientX, true);
+                      const snapped = snapTime(rawTime, '');
+                      onDropAsset(assetId, track.id, Number(Math.max(0, snapped).toFixed(2)));
+                    }}
+                    className={`relative border-b transition-colors ${
+                      isDropHere
+                        ? dropTarget.compatible
+                          ? 'border-[#E59F24] bg-[#E59F24]/12 ring-1 ring-inset ring-[#E59F24]/60'
+                          : 'border-red-500/60 bg-red-500/10'
+                        : 'border-[#191C24]'
+                    } ${track.locked ? 'opacity-70' : ''}`}
                   >
+                    {isDropHere && dropTarget.compatible && (
+                      <div
+                        style={{ left: dropTarget.time * zoom }}
+                        className="absolute top-0 bottom-0 w-0.5 bg-[#E59F24] z-20 pointer-events-none"
+                      >
+                        <div className="absolute -top-0.5 left-1 px-1 py-0.5 bg-[#E59F24] text-[#0C0D10] text-[9px] font-mono font-semibold whitespace-nowrap">
+                          {dropTarget.time.toFixed(1)}s
+                        </div>
+                      </div>
+                    )}
                     {trackClips.map((clip) => {
                       const isSelected = clip.id === selectedClipId;
                       const asset = clip.assetId ? assetMap.get(clip.assetId) : undefined;
@@ -674,7 +776,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                                 <span className="truncate">{transLabel}</span>
                               )}
                               {clip.chromaKey.enabled && (
-                                <span className="text-emerald-300 shrink-0">· Chroma</span>
+                                <span className="text-emerald-300 shrink-0">· Tanpa BG</span>
                               )}
                               {clip.stabilization.enabled && (
                                 <span className="text-sky-300 shrink-0">· Stabil</span>
@@ -705,7 +807,7 @@ export const Timeline: React.FC<TimelineProps> = ({
               {project.clips.length === 0 && (
                 <div className="absolute inset-0 flex items-center justify-center pointer-events-none px-6">
                   <p className="text-xs text-[#6B7385] text-center">
-                    Timeline kosong — impor media lalu klik tombol + untuk menambahkan klip.
+                    Timeline kosong — seret gambar/video/audio dari Media atau klik tombol + untuk menambahkan klip.
                   </p>
                 </div>
               )}
@@ -803,6 +905,23 @@ export const Timeline: React.FC<TimelineProps> = ({
                   <Copy className="w-3.5 h-3.5 text-[#9BA3B4]" />
                   <span>Duplikat Klip</span>
                 </button>
+
+                {(clip.kind === 'image' || clip.kind === 'video') && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onToggleRemoveBg(clip.id);
+                      setContextMenu(null);
+                    }}
+                    className="w-full px-3 py-1.5 flex items-center gap-2.5 text-left hover:bg-[#242936] transition-colors"
+                  >
+                    <Eraser className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>
+                      {clip.chromaKey.enabled ? 'Kembalikan Background' : 'Hapus Background'}
+                    </span>
+                  </button>
+                )}
 
                 {hasAudio && (
                   <button

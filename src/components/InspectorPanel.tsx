@@ -591,26 +591,36 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     return (
                       <div
                         key={asset.id}
-                        className="group bg-[#0F1115] border border-[#252A36] hover:border-[#3D4456] overflow-hidden flex flex-col transition-colors"
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData('application/x-kinemara-asset', asset.id);
+                          e.dataTransfer.setData(`application/x-kinemara-kind-${asset.kind}`, asset.kind);
+                          e.dataTransfer.setData('text/plain', asset.id);
+                          e.dataTransfer.effectAllowed = 'copy';
+                        }}
+                        title={`Seret "${asset.name}" ke timeline atau klik tombol +`}
+                        className="group bg-[#0F1115] border border-[#252A36] hover:border-[#E59F24]/70 overflow-hidden flex flex-col transition-colors cursor-grab active:cursor-grabbing"
                       >
                         <div className="relative aspect-video bg-[#181B22] overflow-hidden">
                           {asset.thumbnail ? (
                             <img
                               src={asset.thumbnail}
                               alt={asset.name}
+                              draggable={false}
                               referrerPolicy="no-referrer"
-                              className="w-full h-full object-cover"
+                              className="w-full h-full object-cover pointer-events-none select-none"
                             />
                           ) : asset.kind === 'video' ? (
                             <video
                               src={asset.src}
                               muted
                               playsInline
+                              draggable={false}
                               preload="metadata"
-                              className="w-full h-full object-cover"
+                              className="w-full h-full object-cover pointer-events-none select-none"
                             />
                           ) : (
-                            <div className="w-full h-full flex items-center justify-center text-[#6E7688]">
+                            <div className="w-full h-full flex items-center justify-center text-[#6E7688] pointer-events-none">
                               <AudioLines className="w-5 h-5" />
                             </div>
                           )}
@@ -619,10 +629,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           <button
                             type="button"
                             onClick={handleAdd}
-                            className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 flex items-center justify-center gap-1 text-[11px] font-medium text-white transition-opacity"
+                            className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 flex items-center justify-center gap-1 text-[11px] font-medium text-white transition-opacity cursor-pointer"
                           >
                             <Plus className="w-3.5 h-3.5 text-[#E59F24]" />
-                            Ke Timeline
+                            Seret / Tambah
                           </button>
 
                           {/* Always-visible + button on corner */}

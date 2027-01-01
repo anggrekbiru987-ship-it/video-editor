@@ -25,13 +25,8 @@ import type {
 } from '../editor/types';
 import { ASPECT_RATIOS, LANGUAGES, RESOLUTION_MAP } from '../editor/presets';
 import { formatShortTime, getOutputDimensions } from '../editor/utils';
-import {
-  type MediaCache,
-  pauseAllCachedVideos,
-  preloadAllVisualAssets,
-  renderFrame,
-} from '../editor/renderer';
-import { StudioAudioEngine } from '../editor/audioEngine';
+import { type MediaCache } from '../editor/renderer';
+import { runReliableVideoExport } from '../editor/exportEngine';
 import {
   clearAccessToken,
   getAccessToken,
@@ -95,29 +90,6 @@ function slugifyTitle(title: string): string {
   );
 }
 
-function pickSupportedMime(format: ExportFormatKey): { mime: string; ext: string } {
-  const mp4Candidates = [
-    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-    'video/mp4;codecs=avc1.640028,mp4a.40.2',
-    'video/mp4',
-  ];
-  const webmCandidates = [
-    'video/webm;codecs=vp9,opus',
-    'video/webm;codecs=vp8,opus',
-    'video/webm',
-  ];
-  const list =
-    format === 'mp4'
-      ? [...mp4Candidates, ...webmCandidates]
-      : [...webmCandidates, ...mp4Candidates];
-  for (const mime of list) {
-    if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(mime)) {
-      return { mime, ext: mime.startsWith('video/mp4') ? 'mp4' : 'webm' };
-    }
-  }
-  return { mime: 'video/webm', ext: 'webm' };
-}
-
 const PRIVACY_OPTIONS: { value: YouTubePrivacyStatus; label: string; note: string }[] = [
   { value: 'unlisted', label: 'Tidak Publik', note: 'Hanya pemilik link yang bisa menonton' },
   { value: 'private', label: 'Pribadi', note: 'Hanya akun Anda yang bisa menonton' },
@@ -129,16 +101,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   onClose,
   project,
   totalDuration,
-  mediaCache,
   onRenameProject,
   onToast,
 }) => {
   const [settings, setSettings] = useState<ExportSettings>({
-    resolution: '4k',
+    resolution: '1080p',
     aspectRatio: project.aspectRatio,
-    fps: 60,
-    bitrateMbps: 55,
-    format: 'webm',
+    fps: 30,
+    bitrateMbps: 20,
+    format: 'mp4',
     audioLanguage: project.activeLanguage,
     fileName: slugifyTitle(project.name),
   });
@@ -154,10 +125,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [status, setStatus] = useState<'idle' | 'preparing' | 'rendering' | 'done' | 'error'>('idle');
   const [progress, setProgress] = useState(0);
   const [elapsed, setElapsed] = useState(0);
+  const [frameInfo, setFrameInfo] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
   const [renderedBlob, setRenderedBlob] = useState<Blob | null>(null);
-  const [actualExt, setActualExt] = useState('webm');
+  const [actualExt, setActualExt] = useState('mp4');
   const [fileSizeMb, setFileSizeMb] = useState<number | null>(null);
 
   // Google Auth & YouTube upload state
@@ -176,8 +148,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [ytResult, setYtResult] = useState<YouTubeUploadResult | null>(null);
 
   const cancelRef = useRef(false);
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const audioRef = useRef<StudioAudioEngine | null>(null);
+  const renderPreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const ytAbortRef = useRef<AbortController | null>(null);
 
   // Subscribe to Firebase Google Auth state (token kept strictly in memory)
@@ -212,7 +183,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   useEffect(() => {
     return () => {
       if (downloadUrl) URL.revokeObjectURL(downloadUrl);
-      audioRef.current?.dispose();
     };
   }, [downloadUrl]);
 
@@ -227,9 +197,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   const mp4Supported = useMemo(
     () =>
-      typeof MediaRecorder !== 'undefined' &&
-      (MediaRecorder.isTypeSupported('video/mp4') ||
-        MediaRecorder.isTypeSupported('video/mp4;codecs=avc1.42E01E,mp4a.40.2')),
+      typeof VideoEncoder === 'function' ||
+      (typeof MediaRecorder !== 'undefined' &&
+        (MediaRecorder.isTypeSupported('video/mp4') ||
+          MediaRecorder.isTypeSupported('video/mp4;codecs=avc1.42E01E,mp4a.40.2'))),
     []
   );
 
@@ -433,15 +404,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   const handleCancel = () => {
     cancelRef.current = true;
-    try {
-      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-        recorderRef.current.stop();
-      }
-    } catch {
-      // ignore
-    }
-    pauseAllCachedVideos(mediaCache);
-    audioRef.current?.stopAll();
     setStatus('idle');
     setProgress(0);
   };
@@ -461,148 +423,37 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     setFileSizeMb(null);
     setProgress(0);
     setElapsed(0);
+    setFrameInfo('');
     cancelRef.current = false;
     setStatus('preparing');
 
     try {
-      await preloadAllVisualAssets(project.assets, mediaCache);
-
-      const offscreen = document.createElement('canvas');
-      offscreen.width = dims.width;
-      offscreen.height = dims.height;
-      const ctx = offscreen.getContext('2d');
-      if (!ctx) {
-        throw new Error('Browser tidak mendukung rendering kanvas untuk export.');
-      }
-
-      // Align any video clips active at t=0 to their exact sourceOffset before starting recording
-      const initialVideoTargets = project.clips
-        .filter((c) => c.kind === 'video' && c.assetId && c.startTime <= 0.05 && c.startTime + c.duration > 0)
-        .map((c) => ({ assetId: c.assetId!, offset: Math.max(0, c.sourceOffset || 0) }));
-
-      await Promise.all(
-        initialVideoTargets.map(
-          ({ assetId, offset }) =>
-            new Promise<void>((resolve) => {
-              const video = mediaCache.videos.get(assetId);
-              if (!video || !Number.isFinite(video.duration) || video.duration <= 0) {
-                resolve();
-                return;
-              }
-              const clamped = Math.min(Math.max(0, video.duration - 0.04), offset);
-              if (Math.abs(video.currentTime - clamped) <= 0.05 && !video.seeking) {
-                resolve();
-                return;
-              }
-              const done = () => {
-                video.removeEventListener('seeked', done);
-                resolve();
-              };
-              video.addEventListener('seeked', done);
-              try {
-                video.pause();
-                video.currentTime = clamped;
-              } catch {
-                done();
-              }
-              setTimeout(done, 1200);
-            })
-        )
-      );
-
-      renderFrame(ctx, project, 0, mediaCache, { isExport: true, isPlaying: false });
-
-      const videoStream = offscreen.captureStream(settings.fps);
-      const tracks: MediaStreamTrack[] = [...videoStream.getVideoTracks()];
-
-      const audioEngine = new StudioAudioEngine();
-      audioRef.current = audioEngine;
-      if (settings.audioLanguage !== 'mute') {
-        try {
-          const audioStream = audioEngine.getExportStream();
-          tracks.push(...audioStream.getAudioTracks());
-        } catch {
-          // Continue video-only if audio capture isn't available
-        }
-      }
-
-      const combinedStream = new MediaStream(tracks);
-      const { mime, ext } = pickSupportedMime(settings.format);
-      setActualExt(ext);
-
-      const recorder = new MediaRecorder(combinedStream, {
-        mimeType: mime,
-        videoBitsPerSecond: Math.round(settings.bitrateMbps * 1_000_000),
-      });
-      recorderRef.current = recorder;
-
-      const chunks: BlobPart[] = [];
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
-      };
-
-      const completion = new Promise<Blob>((resolve, reject) => {
-        recorder.onstop = () => resolve(new Blob(chunks, { type: mime }));
-        recorder.onerror = (ev) => reject(ev);
+      const result = await runReliableVideoExport({
+        project,
+        totalDuration,
+        width: dims.width,
+        height: dims.height,
+        fps: settings.fps,
+        bitrateMbps: settings.bitrateMbps,
+        format: settings.format,
+        audioLanguage: settings.audioLanguage,
+        getPreviewCanvas: () => renderPreviewCanvasRef.current,
+        isCancelled: () => cancelRef.current,
+        onStatus: (s) => setStatus(s),
+        onProgress: (pct, elapsedSec, info) => {
+          setProgress(pct);
+          setElapsed(elapsedSec);
+          if (info) setFrameInfo(info);
+        },
+        onCodecSelected: (ext) => setActualExt(ext),
       });
 
-      setStatus('rendering');
-      recorder.start(250);
-
-      if (settings.audioLanguage !== 'mute') {
-        await audioEngine.startPlayback(project, 0, {
-          exportLanguage: settings.audioLanguage,
-          forExport: true,
-        });
-      }
-
-      // Start native video playback together with audio so video and audio stay tightly synced
-      const startPerf = performance.now();
-      renderFrame(ctx, project, 0, mediaCache, { isExport: true, isPlaying: true });
-      const frameInterval = 1000 / settings.fps;
-      let nextFrameAt = startPerf;
-
-      await new Promise<void>((resolve) => {
-        const tick = (now: number) => {
-          if (cancelRef.current) {
-            resolve();
-            return;
-          }
-          const t = (now - startPerf) / 1000;
-          if (t >= totalDuration) {
-            renderFrame(ctx, project, Math.max(0, totalDuration - 0.01), mediaCache, {
-              isExport: true,
-              isPlaying: true,
-            });
-            setProgress(100);
-            setElapsed(totalDuration);
-            resolve();
-            return;
-          }
-          if (now >= nextFrameAt) {
-            renderFrame(ctx, project, t, mediaCache, { isExport: true, isPlaying: true });
-            nextFrameAt = now + frameInterval * 0.85;
-            setProgress(Math.min(99, (t / totalDuration) * 100));
-            setElapsed(t);
-          }
-          requestAnimationFrame(tick);
-        };
-        requestAnimationFrame(tick);
-      });
-
-      pauseAllCachedVideos(mediaCache);
-      audioEngine.stopAll();
-      if (recorder.state !== 'inactive') {
-        recorder.stop();
-      }
-
-      if (cancelRef.current) {
-        videoStream.getTracks().forEach((tr) => tr.stop());
+      if (!result || cancelRef.current) {
         return;
       }
 
-      const blob = await completion;
-      videoStream.getTracks().forEach((tr) => tr.stop());
+      const { blob, ext } = result;
+      setActualExt(ext);
       const url = URL.createObjectURL(blob);
       setRenderedBlob(blob);
       setDownloadUrl(url);
@@ -625,8 +476,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
       setStatus('done');
     } catch (err) {
-      pauseAllCachedVideos(mediaCache);
-      audioRef.current?.stopAll();
       setStatus('error');
       setErrorMsg(
         err instanceof Error
@@ -923,14 +772,23 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           )}
 
           {(status === 'preparing' || status === 'rendering') && (
-            <div className="py-8 space-y-5">
+            <div className="py-4 space-y-4">
               <div className="flex items-center justify-center gap-3 text-white">
                 <Loader2 className="w-5 h-5 text-[#E59F24] animate-spin" />
                 <span className="text-sm font-medium">
                   {status === 'preparing'
-                    ? 'Menyiapkan aset media dan kanvas...'
-                    : `Merender ${RESOLUTION_MAP[settings.resolution].label} · ${settings.fps} fps tanpa tanda air`}
+                    ? 'Menyiapkan aset media dan encoder...'
+                    : `Merender ${RESOLUTION_MAP[settings.resolution].label} · ${settings.fps} fps (.${actualExt})`}
                 </span>
+              </div>
+
+              <div className="bg-black border border-[#2A2F3C] flex items-center justify-center overflow-hidden">
+                <canvas
+                  ref={renderPreviewCanvasRef}
+                  width={Math.min(640, dims.width)}
+                  height={Math.max(2, Math.round((Math.min(640, dims.width) * dims.height) / Math.max(1, dims.width)))}
+                  className="max-h-52 w-auto h-auto block"
+                />
               </div>
 
               <div className="space-y-2">
@@ -941,7 +799,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   />
                 </div>
                 <div className="flex items-center justify-between text-xs font-mono tabular-nums text-[#9BA3B4]">
-                  <span>{Math.round(progress)}% selesai</span>
+                  <span>
+                    {Math.round(progress)}% selesai
+                    {frameInfo ? ` · ${frameInfo}` : ''}
+                  </span>
                   <span>
                     {formatShortTime(elapsed)} / {formatShortTime(totalDuration)}
                   </span>
@@ -957,7 +818,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 <div className="flex items-center gap-2.5 text-sm text-emerald-400">
                   <Check className="w-5 h-5 shrink-0" />
                   <span>
-                    Video selesai dirender ({dims.width}×{dims.height}, {settings.fps} fps, tanpa tanda air
+                    Video selesai dirender ({dims.width}×{dims.height}, {settings.fps} fps, .{actualExt.toUpperCase()}
                     {fileSizeMb !== null ? ` · ${fileSizeMb.toFixed(2)} MB` : ''}).
                   </span>
                 </div>
@@ -974,9 +835,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               </div>
 
               <video
+                key={downloadUrl}
                 src={downloadUrl}
                 controls
                 playsInline
+                preload="auto"
                 className="w-full max-h-52 bg-black border border-[#2A2F3C]"
               />
 
