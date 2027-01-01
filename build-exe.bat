@@ -2,7 +2,7 @@
 setlocal
 echo ============================================
 echo   Membuat Installer ^& Portable .EXE
-echo   Kinemara Studio (Windows x64)
+echo   Video Editor 2 (Windows x64)
 echo ============================================
 echo.
 
@@ -38,6 +38,6 @@ if errorlevel 1 exit /b 1
 
 echo.
 echo [SELESAI] File .exe tersedia di dalam folder: release\
-echo   - Kinemara-Studio-Portable.exe (langsung jalankan tanpa install)
-echo   - Kinemara-Studio-Setup-0.0.0-x64.exe (installer lengkap)
+echo   - Video-Editor-2-Portable.exe (langsung jalankan tanpa install)
+echo   - Video-Editor-2-Setup-0.0.0-x64.exe (installer lengkap)
 pause

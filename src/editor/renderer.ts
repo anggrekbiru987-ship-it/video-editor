@@ -1094,13 +1094,12 @@ export function renderFrame(
     const transDur = Math.min(activeV1.transitionDuration, activeV1.duration * 0.8);
     const inTransition = activeV1.transitionIn !== 'none' && localT < transDur && transDur > 0.01;
 
-    const toCanvas = getScratch('a', w, h);
-    const toCtx = toCanvas.getContext('2d');
-    if (toCtx) {
-      renderSingleClipToCanvas(toCtx, w, h, activeV1, asset, cache, time, true, false, options, false);
-    }
-
     if (inTransition) {
+      const toCanvas = getScratch('a', w, h);
+      const toCtx = toCanvas.getContext('2d');
+      if (toCtx) {
+        renderSingleClipToCanvas(toCtx, w, h, activeV1, asset, cache, time, true, false, options, false);
+      }
       // Find immediately preceding clip on V1 for seamless transitions
       const idx = v1Clips.indexOf(activeV1);
       const prevClip = idx > 0 ? v1Clips[idx - 1] : undefined;
@@ -1129,7 +1128,8 @@ export function renderFrame(
       }
       renderTransition(ctx, w, h, fromCanvas, toCanvas, activeV1.transitionIn, localT / transDur);
     } else {
-      ctx.drawImage(toCanvas, 0, 0, w, h);
+      // Fast path: draw directly onto target canvas (skips redundant full-frame 1080p/4K blit!)
+      renderSingleClipToCanvas(ctx, w, h, activeV1, asset, cache, time, true, false, options, false);
     }
 
     // Optional Color Grading Before/After Split Comparison (preview only)

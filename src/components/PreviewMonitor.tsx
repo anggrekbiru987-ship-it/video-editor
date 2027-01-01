@@ -30,6 +30,7 @@ interface PreviewMonitorProps {
   totalDuration: number;
   isPlaying: boolean;
   isMuted: boolean;
+  masterVolume: number;
   isLooping: boolean;
   mediaCache: MediaCache;
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
@@ -38,6 +39,7 @@ interface PreviewMonitorProps {
   onTogglePlay: () => void;
   onSeek: (time: number) => void;
   onToggleMute: () => void;
+  onMasterVolumeChange: (vol: number) => void;
   onToggleLoop: () => void;
   onAspectChange: (ratio: AspectRatioKey) => void;
 }
@@ -60,6 +62,7 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
   totalDuration,
   isPlaying,
   isMuted,
+  masterVolume,
   isLooping,
   mediaCache,
   canvasRef,
@@ -68,6 +71,7 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
   onTogglePlay,
   onSeek,
   onToggleMute,
+  onMasterVolumeChange,
   onToggleLoop,
   onAspectChange,
 }) => {
@@ -339,16 +343,39 @@ export const PreviewMonitor: React.FC<PreviewMonitorProps> = ({
             <Repeat className="w-4 h-4" />
           </button>
 
-          <button
-            type="button"
-            onClick={onToggleMute}
-            className={`p-1.5 rounded-md transition-colors ${
-              isMuted ? 'text-red-400 bg-red-500/10' : 'text-[#9BA3B4] hover:text-white hover:bg-[#1E222B]'
-            }`}
-            title={isMuted ? 'Aktifkan Suara' : 'Bisukan Preview'}
-          >
-            {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-          </button>
+          <div className="flex items-center gap-1.5 pl-1.5 border-l border-[#272B36]">
+            <button
+              type="button"
+              onClick={onToggleMute}
+              className={`p-1.5 rounded-md transition-colors ${
+                isMuted || masterVolume <= 0.001
+                  ? 'text-red-400 bg-red-500/10'
+                  : 'text-[#9BA3B4] hover:text-white hover:bg-[#1E222B]'
+              }`}
+              title={isMuted ? 'Aktifkan Suara' : 'Bisukan Preview'}
+              aria-label={isMuted ? 'Aktifkan Suara' : 'Bisukan Preview'}
+            >
+              {isMuted || masterVolume <= 0.001 ? (
+                <VolumeX className="w-4 h-4" />
+              ) : (
+                <Volume2 className="w-4 h-4" />
+              )}
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={150}
+              step={1}
+              value={isMuted ? 0 : Math.round(masterVolume * 100)}
+              onChange={(e) => onMasterVolumeChange(Number(e.target.value) / 100)}
+              className="studio-slider w-16 hidden sm:block"
+              aria-label="Volume utama preview"
+              title={`Volume Utama: ${isMuted ? 0 : Math.round(masterVolume * 100)}%`}
+            />
+            <span className="hidden lg:inline w-8 text-right font-mono tabular-nums text-[10px] text-[#9BA3B4]">
+              {isMuted ? 0 : Math.round(masterVolume * 100)}%
+            </span>
+          </div>
         </div>
       </div>
     </div>

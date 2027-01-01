@@ -303,6 +303,9 @@ export const Timeline: React.FC<TimelineProps> = ({
   const canRemoveBgSelected = Boolean(
     selectedClipObj && (selectedClipObj.kind === 'image' || selectedClipObj.kind === 'video')
   );
+  const canAdjustVolumeSelected = Boolean(
+    selectedClipObj && (selectedClipObj.kind === 'audio' || selectedClipObj.kind === 'video')
+  );
 
   const canMerge = useMemo(() => {
     if (!selectedClipObj) return false;
@@ -392,6 +395,50 @@ export const Timeline: React.FC<TimelineProps> = ({
             <Trash2 className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Hapus</span>
           </button>
+
+          {canAdjustVolumeSelected && selectedClipObj && (
+            <div className="flex items-center gap-1.5 ml-1 pl-2 border-l border-[#272B36] shrink-0">
+              <button
+                type="button"
+                onClick={() => onUpdateClip(selectedClipObj.id, { muted: !selectedClipObj.muted }, true)}
+                className={`p-1 rounded transition-colors ${
+                  selectedClipObj.muted || selectedClipObj.volume <= 0.001
+                    ? 'text-red-400 hover:bg-red-500/15'
+                    : 'text-[#9BA3B4] hover:text-white hover:bg-[#222632]'
+                }`}
+                title={selectedClipObj.muted ? 'Nyalakan audio klip' : 'Bisukan audio klip'}
+                aria-label={selectedClipObj.muted ? 'Nyalakan audio klip' : 'Bisukan audio klip'}
+              >
+                {selectedClipObj.muted || selectedClipObj.volume <= 0.001 ? (
+                  <VolumeX className="w-3.5 h-3.5" />
+                ) : (
+                  <Volume2 className="w-3.5 h-3.5" />
+                )}
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={200}
+                step={1}
+                value={selectedClipObj.muted ? 0 : Math.round(selectedClipObj.volume * 100)}
+                onPointerDown={onCommitHistory}
+                onChange={(e) => {
+                  const pct = Number(e.target.value);
+                  onUpdateClip(
+                    selectedClipObj.id,
+                    { volume: pct / 100, muted: pct <= 0 },
+                    false
+                  );
+                }}
+                className="studio-slider w-16"
+                aria-label="Volume klip terpilih"
+                title={`Volume Klip: ${selectedClipObj.muted ? 0 : Math.round(selectedClipObj.volume * 100)}%`}
+              />
+              <span className="w-8 font-mono tabular-nums text-[10px] text-[#B8C0D0]">
+                {selectedClipObj.muted ? 0 : Math.round(selectedClipObj.volume * 100)}%
+              </span>
+            </div>
+          )}
 
           <span className="w-px h-4 bg-[#272B36] mx-1.5 shrink-0" aria-hidden="true" />
 
@@ -500,6 +547,27 @@ export const Timeline: React.FC<TimelineProps> = ({
                         {track.label}
                       </span>
                     </div>
+                    {hasTrackAudio && track.type !== 'multilingual' && (
+                      <div className="mt-1 flex items-center gap-1.5">
+                        <input
+                          type="range"
+                          min={0}
+                          max={200}
+                          step={5}
+                          value={track.muted ? 0 : Math.round(track.volume * 100)}
+                          onChange={(e) => {
+                            const pct = Number(e.target.value);
+                            onUpdateTrack(track.id, { volume: pct / 100, muted: pct <= 0 });
+                          }}
+                          aria-label={`Volume trek ${track.label}`}
+                          title={`Volume ${track.label}: ${track.muted ? 0 : Math.round(track.volume * 100)}%`}
+                          className="studio-slider flex-1 min-w-0 h-1"
+                        />
+                        <span className="font-mono tabular-nums text-[9px] text-[#8A92A3] w-7 text-right shrink-0">
+                          {track.muted ? 0 : Math.round(track.volume * 100)}%
+                        </span>
+                      </div>
+                    )}
                     {track.type === 'multilingual' && (
                       <select
                         value={project.activeLanguage}
@@ -924,27 +992,52 @@ export const Timeline: React.FC<TimelineProps> = ({
                 )}
 
                 {hasAudio && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      onUpdateClip(clip.id, { muted: !clip.muted }, true);
-                      setContextMenu(null);
-                    }}
-                    className="w-full px-3 py-1.5 flex items-center gap-2.5 text-left hover:bg-[#242936] transition-colors"
-                  >
-                    {clip.muted ? (
-                      <>
-                        <Volume2 className="w-3.5 h-3.5 text-[#9BA3B4]" />
-                        <span>Nyalakan Audio Klip</span>
-                      </>
-                    ) : (
-                      <>
-                        <VolumeX className="w-3.5 h-3.5 text-[#9BA3B4]" />
-                        <span>Bisukan Audio Klip</span>
-                      </>
-                    )}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onUpdateClip(clip.id, { muted: !clip.muted }, true);
+                        setContextMenu(null);
+                      }}
+                      className="w-full px-3 py-1.5 flex items-center gap-2.5 text-left hover:bg-[#242936] transition-colors"
+                    >
+                      {clip.muted ? (
+                        <>
+                          <Volume2 className="w-3.5 h-3.5 text-[#9BA3B4]" />
+                          <span>Nyalakan Audio Klip</span>
+                        </>
+                      ) : (
+                        <>
+                          <VolumeX className="w-3.5 h-3.5 text-[#9BA3B4]" />
+                          <span>Bisukan Audio Klip</span>
+                        </>
+                      )}
+                    </button>
+                    <div
+                      className="px-3 py-1.5 flex items-center gap-2"
+                      onPointerDown={(e) => e.stopPropagation()}
+                    >
+                      <span className="text-[11px] text-[#9BA3B4] shrink-0">Vol</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={200}
+                        step={5}
+                        value={clip.muted ? 0 : Math.round(clip.volume * 100)}
+                        onPointerDown={onCommitHistory}
+                        onChange={(e) => {
+                          const pct = Number(e.target.value);
+                          onUpdateClip(clip.id, { volume: pct / 100, muted: pct <= 0 }, false);
+                        }}
+                        className="studio-slider flex-1 min-w-0"
+                        aria-label="Atur volume klip"
+                      />
+                      <span className="w-8 text-right font-mono tabular-nums text-[10px] text-[#E6E8EE]">
+                        {clip.muted ? 0 : Math.round(clip.volume * 100)}%
+                      </span>
+                    </div>
+                  </>
                 )}
 
                 <div className="my-1 border-t border-[#252A36]" />

@@ -134,7 +134,7 @@ async function createWindow() {
     height: 900,
     minWidth: 1024,
     minHeight: 680,
-    title: 'Kinemara Studio',
+    title: 'Video Editor 2',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     backgroundColor: '#0C0D10',
     autoHideMenuBar: true,
@@ -157,7 +157,7 @@ async function createWindow() {
 }
 
 app.whenReady().then(createWindow).catch((err) => {
-  console.error('Failed to launch Kinemara Studio:', err);
+  console.error('Failed to launch Video Editor 2:', err);
   app.quit();
 });
 

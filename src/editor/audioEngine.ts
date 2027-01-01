@@ -16,6 +16,7 @@ export class StudioAudioEngine {
   private activeNodes: ActiveSource[] = [];
   private streamDest: MediaStreamAudioDestinationNode | null = null;
   private playbackToken = 0;
+  private currentMasterVolume = 1;
 
   private ensureContext(): AudioContext {
     if (!this.ctx) {
@@ -24,7 +25,7 @@ export class StudioAudioEngine {
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.ctx = new AC();
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = 1;
+      this.masterGain.gain.value = this.currentMasterVolume;
       this.masterGain.connect(this.ctx.destination);
     }
     if (this.ctx.state === 'suspended') {
@@ -43,8 +44,10 @@ export class StudioAudioEngine {
   }
 
   public setMasterVolume(vol: number) {
+    const safe = Math.max(0, Math.min(1.5, vol));
+    this.currentMasterVolume = safe;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setValueAtTime(Math.max(0, Math.min(1.5, vol)), this.ctx.currentTime);
+      this.masterGain.gain.setValueAtTime(safe, this.ctx.currentTime);
     }
   }
 

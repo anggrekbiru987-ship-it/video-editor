@@ -1,7 +1,7 @@
 {
   "appId": "com.kinemarastudio.editor",
-  "productName": "Kinemara Studio",
-  "copyright": "Copyright © 2026 Kinemara Studio",
+  "productName": "Video Editor 2",
+  "copyright": "Copyright © 2026 Video Editor 2",
   "asar": true,
   "compression": "normal",
   "npmRebuild": false,
@@ -18,7 +18,7 @@
   "extraMetadata": {
     "main": "electron/main.cjs",
     "description": "Editor video profesional dengan timeline multi-layer, transisi 3D, chroma key, AI color grading, audio multibahasa, dan export 4K 60fps tanpa tanda air.",
-    "author": "Kinemara Studio"
+    "author": "Video Editor 2"
   },
   "win": {
     "icon": "electron/icon.ico",
@@ -33,7 +33,7 @@
         "arch": ["x64"]
       }
     ],
-    "artifactName": "Kinemara-Studio-Setup-${version}-${arch}.${ext}"
+    "artifactName": "Video-Editor-2-Setup-${version}-${arch}.${ext}"
   },
   "nsis": {
     "oneClick": false,
@@ -45,6 +45,6 @@
     "installerHeaderIcon": "electron/icon.ico"
   },
   "portable": {
-    "artifactName": "Kinemara-Studio-Portable.exe"
+    "artifactName": "Video-Editor-2-Portable.exe"
   }
 }

@@ -7,9 +7,9 @@ Karena lingkungan aplikasi ini berjalan di **Linux**, file binary Windows `.exe`
 1. Kirim/hubungkan proyek ini ke repositori GitHub Anda.
 2. Buka tab **Actions** pada repositori GitHub tersebut.
 3. Pilih workflow **Build Windows EXE**, lalu klik **Run workflow**.
-4. Setelah selesai (±3–5 menit), unduh file `Kinemara-Studio-Windows-EXE.zip` di bagian **Artifacts** untuk mendapatkan:
-   - `Kinemara-Studio-Portable.exe` (langsung jalan tanpa instalasi)
-   - `Kinemara Studio-0.0.0-x64.exe` (installer Windows lengkap dengan shortcut desktop)
+4. Setelah selesai (±3–5 menit), unduh file `Video-Editor-2-Windows-EXE.zip` di bagian **Artifacts** untuk mendapatkan:
+   - `Video-Editor-2-Portable.exe` (langsung jalan tanpa instalasi)
+   - `Video-Editor-2-Setup-0.0.0-x64.exe` (installer Windows lengkap dengan shortcut desktop)
 
 ## Cara 2: Langsung di Komputer Windows Anda
 

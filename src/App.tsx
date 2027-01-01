@@ -46,6 +46,7 @@ export default function App() {
   const [currentTime, setCurrentTime] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
+  const [masterVolume, setMasterVolume] = useState(1);
   const [isLooping, setIsLooping] = useState(true);
   const [compareMode, setCompareMode] = useState(false);
   const [zoom, setZoom] = useState(56);
@@ -110,8 +111,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    audioEngineRef.current?.setMasterVolume(isMuted ? 0 : 1);
-  }, [isMuted]);
+    audioEngineRef.current?.setMasterVolume(isMuted ? 0 : masterVolume);
+  }, [isMuted, masterVolume]);
 
   const commitHistory = useCallback(() => {
     setHistoryPast((prev) => [...prev.slice(-24), project]);
@@ -347,6 +348,48 @@ export default function App() {
       showToast(`"${clip.name}" dijatuhkan ke ${targetTrack.shortLabel} (${safeStart.toFixed(1)}s)`);
     },
     [commitHistory, showToast]
+  );
+
+  const handleDeleteAsset = useCallback(
+    (assetId: string) => {
+      const target = projectRef.current.assets.find((a) => a.id === assetId);
+      if (!target) return;
+
+      const linkedClips = projectRef.current.clips.filter((c) => c.assetId === assetId);
+      const removedClipIds = new Set(linkedClips.map((c) => c.id));
+
+      commitHistory();
+      setProject((prev) => ({
+        ...prev,
+        assets: prev.assets.filter((a) => a.id !== assetId),
+        clips: prev.clips.filter((c) => c.assetId !== assetId),
+      }));
+
+      if (selectedClipId && removedClipIds.has(selectedClipId)) {
+        setSelectedClipId(null);
+      }
+
+      // Clean up preview media cache entries cleanly (keep blob URL alive so Undo still works)
+      const cache = mediaCacheRef.current;
+      cache.images.delete(assetId);
+      const cachedVid = cache.videos.get(assetId);
+      if (cachedVid) {
+        try {
+          cachedVid.pause();
+        } catch {
+          // ignore
+        }
+        cache.videos.delete(assetId);
+      }
+      cache.lastFrames.delete(assetId);
+
+      showToast(
+        linkedClips.length > 0
+          ? `"${target.name}" dihapus (${linkedClips.length} klip di timeline ikut dihapus)`
+          : `"${target.name}" dihapus dari media`
+      );
+    },
+    [commitHistory, selectedClipId, showToast]
   );
 
   const handleToggleRemoveBg = useCallback(
@@ -820,11 +863,11 @@ export default function App() {
           <div className="flex items-center gap-2.5 shrink-0">
             <img
               src="/app-icon.png"
-              alt="Logo Kinemara Studio"
+              alt="Logo Video Editor 2"
               className="w-8 h-8 rounded-md object-cover border border-[#E59F24]/50 shrink-0"
             />
             <span className="text-[16px] font-bold tracking-tight text-white whitespace-nowrap">
-              Kinemara Studio
+              Video Editor 2
             </span>
           </div>
           <span className="hidden sm:block w-px h-5 bg-[#272B36] shrink-0" aria-hidden="true" />
@@ -888,9 +931,11 @@ export default function App() {
             compareMode={compareMode}
             onToggleCompare={() => setCompareMode((c) => !c)}
             onAddAsset={handleAddAsset}
+            onDeleteAsset={handleDeleteAsset}
             onAddClipFromAsset={handleAddClipFromAsset}
             onAddTextClip={handleAddTextClip}
             onUpdateClip={handleUpdateClip}
+            onUpdateTrack={handleUpdateTrack}
             onApplyTransitionToAll={handleApplyTransitionToAll}
             onInsertRecordedAudio={handleInsertRecordedAudio}
             onLanguageChange={(lang) => {
@@ -908,6 +953,7 @@ export default function App() {
             totalDuration={totalDuration}
             isPlaying={isPlaying}
             isMuted={isMuted}
+            masterVolume={masterVolume}
             isLooping={isLooping}
             mediaCache={mediaCacheRef.current}
             canvasRef={previewCanvasRef}
@@ -916,6 +962,12 @@ export default function App() {
             onTogglePlay={handleTogglePlay}
             onSeek={handleSeek}
             onToggleMute={() => setIsMuted((m) => !m)}
+            onMasterVolumeChange={(vol) => {
+              const clamped = Math.max(0, Math.min(1.5, vol));
+              setMasterVolume(clamped);
+              if (clamped <= 0.001) setIsMuted(true);
+              else if (isMuted) setIsMuted(false);
+            }}
             onToggleLoop={() => setIsLooping((l) => !l)}
             onAspectChange={(ratio: AspectRatioKey) => {
               setProject((prev) => ({ ...prev, aspectRatio: ratio }));

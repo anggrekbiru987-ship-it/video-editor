@@ -295,7 +295,7 @@ async function startServer() {
   }
 
   app.listen(PORT, "0.0.0.0", () => {
-    console.log(`Kinemara Studio listening on http://localhost:${PORT}`);
+    console.log(`Video Editor 2 listening on http://localhost:${PORT}`);
   });
 }
 

@@ -86,7 +86,7 @@ function slugifyTitle(title: string): string {
     title
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '') || 'kinemara-export'
+      .replace(/^-|-$/g, '') || 'video-editor-2-export'
   );
 }
 

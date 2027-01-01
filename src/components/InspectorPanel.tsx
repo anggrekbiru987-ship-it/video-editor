@@ -13,8 +13,11 @@ import {
   Shield,
   SlidersHorizontal,
   Square,
+  Trash2,
   Type,
   Upload,
+  Volume2,
+  VolumeX,
   Wand2,
   X,
 } from 'lucide-react';
@@ -26,6 +29,7 @@ import type {
   MediaAsset,
   ProjectState,
   TimelineClip,
+  Track,
   TransitionType,
 } from '../editor/types';
 import {
@@ -50,9 +54,11 @@ interface InspectorPanelProps {
     addToTimeline?: boolean,
     targetTrackType?: 'video' | 'overlay' | 'audio' | 'multilingual' | 'voiceover'
   ) => void;
+  onDeleteAsset: (assetId: string) => void;
   onAddClipFromAsset: (asset: MediaAsset, trackType?: 'video' | 'overlay' | 'audio') => void;
   onAddTextClip: () => void;
   onUpdateClip: (clipId: string, patch: Partial<TimelineClip>, recordHistory?: boolean) => void;
+  onUpdateTrack: (trackId: string, patch: Partial<Track>) => void;
   onApplyTransitionToAll: (transition: TransitionType, duration: number) => void;
   onInsertRecordedAudio: (asset: MediaAsset, trackType: 'voiceover' | 'multilingual', language?: LanguageCode) => void;
   onLanguageChange: (lang: LanguageCode) => void;
@@ -126,9 +132,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   compareMode,
   onToggleCompare,
   onAddAsset,
+  onDeleteAsset,
   onAddClipFromAsset,
   onAddTextClip,
   onUpdateClip,
+  onUpdateTrack,
   onApplyTransitionToAll,
   onInsertRecordedAudio,
   onLanguageChange,
@@ -635,9 +643,30 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             Seret / Tambah
                           </button>
 
-                          {/* Always-visible + button on corner */}
+                          {/* Always-visible Delete button on top-right corner */}
                           <button
                             type="button"
+                            draggable={false}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              onDeleteAsset(asset.id);
+                            }}
+                            aria-label={`Hapus ${asset.name} dari media`}
+                            title="Hapus file dari media"
+                            className="absolute top-1.5 right-1.5 z-20 w-6 h-6 rounded-md bg-[#0C0D10]/85 hover:bg-red-600 border border-[#32384A] hover:border-red-400 text-[#C9D0DE] hover:text-white flex items-center justify-center shadow-md opacity-85 hover:opacity-100 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+
+                          {/* Always-visible + button on bottom-right corner */}
+                          <button
+                            type="button"
+                            draggable={false}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onPointerDown={(e) => e.stopPropagation()}
                             onClick={(e) => {
                               e.stopPropagation();
                               handleAdd();
@@ -1290,6 +1319,120 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           {/* AUDIO MULTIBAHASA & VOICEOVER TAB */}
           {activeTab === 'audio' && (
             <div className="space-y-5">
+              {/* Selected Clip Volume & Speed Controls */}
+              {selectedClip && (selectedClip.kind === 'audio' || selectedClip.kind === 'video') && (
+                <div className="space-y-3 pb-4 border-b border-[#252A36]">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-white truncate">
+                      Volume Klip: {selectedClip.name}
+                    </h3>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateClip(selectedClip.id, { muted: !selectedClip.muted }, true)}
+                        className={`px-1.5 py-1 text-[10px] border rounded transition-colors flex items-center gap-1 ${
+                          selectedClip.muted
+                            ? 'border-red-500/50 bg-red-500/15 text-red-300'
+                            : 'border-[#2C3140] bg-[#191C24] text-[#C9D0DE] hover:text-white'
+                        }`}
+                        title={selectedClip.muted ? 'Nyalakan audio klip' : 'Bisukan klip'}
+                      >
+                        {selectedClip.muted ? (
+                          <>
+                            <VolumeX className="w-3 h-3" />
+                            Bisu
+                          </>
+                        ) : (
+                          <>
+                            <Volume2 className="w-3 h-3" />
+                            Aktif
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateClip(selectedClip.id, { volume: 1, muted: false }, true)}
+                        className="p-1 text-[#8A92A3] hover:text-white hover:bg-[#222632] rounded transition-colors"
+                        title="Reset volume klip ke 100%"
+                        aria-label="Reset volume klip ke 100%"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                  <SliderRow
+                    label="Volume Klip"
+                    value={selectedClip.muted ? 0 : Math.round(selectedClip.volume * 100)}
+                    min={0}
+                    max={200}
+                    unit="%"
+                    onChange={(v) => onUpdateClip(selectedClip.id, { volume: v / 100, muted: v <= 0 }, false)}
+                  />
+                  <SliderRow
+                    label="Kecepatan"
+                    value={selectedClip.speed}
+                    min={0.5}
+                    max={2.0}
+                    step={0.1}
+                    unit="x"
+                    onChange={(v) => onUpdateClip(selectedClip.id, { speed: v }, false)}
+                  />
+                </div>
+              )}
+
+              {/* Track Volume Mixer */}
+              <div className="space-y-2.5 pb-4 border-b border-[#252A36]">
+                <h3 className="text-xs font-semibold text-white">Mixer Volume per Trek</h3>
+                <div className="space-y-2">
+                  {project.tracks
+                    .filter((t) => t.type !== 'text')
+                    .map((track) => {
+                      const pct = track.muted ? 0 : Math.round(track.volume * 100);
+                      return (
+                        <div key={track.id} className="space-y-1">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <button
+                              type="button"
+                              onClick={() => onUpdateTrack(track.id, { muted: !track.muted })}
+                              className="flex items-center gap-1.5 text-left min-w-0 hover:text-white transition-colors"
+                              title={track.muted ? `Nyalakan ${track.label}` : `Bisukan ${track.label}`}
+                            >
+                              {track.muted ? (
+                                <VolumeX className="w-3 h-3 text-red-400 shrink-0" />
+                              ) : (
+                                <Volume2 className="w-3 h-3 shrink-0" style={{ color: track.color }} />
+                              )}
+                              <span
+                                className="font-mono font-semibold text-[10px] shrink-0"
+                                style={{ color: track.color }}
+                              >
+                                {track.shortLabel}
+                              </span>
+                              <span className="truncate text-[#C8CFDE]">{track.label}</span>
+                            </button>
+                            <span className="font-mono tabular-nums text-[10px] text-[#9BA3B4] shrink-0">
+                              {pct}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={200}
+                            step={5}
+                            value={pct}
+                            onChange={(e) => {
+                              const next = Number(e.target.value);
+                              onUpdateTrack(track.id, { volume: next / 100, muted: next <= 0 });
+                            }}
+                            className="studio-slider w-full"
+                            aria-label={`Volume trek ${track.label}`}
+                          />
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
+
               {/* Live Microphone Voiceover Recorder */}
               <div className="space-y-3 pb-4 border-b border-[#252A36]">
                 <h3 className="text-xs font-semibold text-white">Voiceover Langsung (Mikrofon)</h3>
@@ -1400,30 +1543,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 </button>
                 {ttsError && <p className="text-[11px] text-red-400">{ttsError}</p>}
               </div>
-
-              {/* Selected clip audio controls */}
-              {selectedClip && (selectedClip.kind === 'audio' || selectedClip.kind === 'video') && (
-                <div className="space-y-3">
-                  <h3 className="text-xs font-semibold text-white">Klip Terpilih: {selectedClip.name}</h3>
-                  <SliderRow
-                    label="Volume Klip"
-                    value={Math.round(selectedClip.volume * 100)}
-                    min={0}
-                    max={200}
-                    unit="%"
-                    onChange={(v) => onUpdateClip(selectedClip.id, { volume: v / 100 }, false)}
-                  />
-                  <SliderRow
-                    label="Kecepatan"
-                    value={selectedClip.speed}
-                    min={0.5}
-                    max={2.0}
-                    step={0.1}
-                    unit="x"
-                    onChange={(v) => onUpdateClip(selectedClip.id, { speed: v }, false)}
-                  />
-                </div>
-              )}
             </div>
           )}
 
